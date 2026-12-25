@@ -195,11 +195,17 @@ class CartesianPolarizabilityNet(nn.Module):
 class CartesianElasticityMPNN(nn.Module):
     """2-layer Cartesian message-passing model predicting stress `sigma_ij` & stiffness `C_ijkl`.
 
+    Combines:
+      - 2-layer equivariant scalar (`h`) + rank-2 (`H2`) message passing with LayerNorm
+      - Direct scalar isotropic Lamé head `(lambda, mu)` from pooled node invariants
+      - Matrix-free `2->4` anisotropic readout from pooled `H2`
+      - Direct 2-body rank-4 Cauchy-Born bond pooling + channel-bottlenecked `4->4` readout
+        for compact parameters (~5k), low VRAM, and strong small-data generalization.
+
     Supports both:
       - Dense molecular/cluster mode: `forward(pos, species, atom_mask=None)`
       - Exact periodic crystal neighbor-graph mode:
         `forward_periodic(species, atom_mask, rel_pos, nbr_idx, edge_mask)`
-        where `rel_pos: (B, N, K, 3)`, `nbr_idx: (B, N, K)`, `edge_mask: (B, N, K)`.
     """
 
     def __init__(
@@ -210,11 +216,14 @@ class CartesianElasticityMPNN(nn.Module):
         r_max: float = 5.0,
         tensor_channels: int = 3,
         hidden: int = 32,
+        rank4_bottleneck: int = 2,
     ) -> None:
         super().__init__()
         self.c = tensor_channels
         self.rbf = GaussianRadialBasis(num_rbf=num_rbf, r_max=r_max)
         self.species_emb = nn.Embedding(num_species, emb_dim)
+        self.norm1 = nn.LayerNorm(emb_dim)
+        self.norm2 = nn.LayerNorm(emb_dim)
 
         self.mp1_edge = nn.Sequential(
             nn.Linear(num_rbf + 2 * emb_dim, hidden),
@@ -225,30 +234,38 @@ class CartesianElasticityMPNN(nn.Module):
             2, 2, tensor_channels, tensor_channels, dim_n=3, group="O(n)", prune_syzygies=True
         )
 
+        # Layer 2 updates BOTH scalar h and rank-2 H2
         self.mp2_edge = nn.Sequential(
             nn.Linear(num_rbf + 2 * emb_dim + tensor_channels, hidden),
             nn.SiLU(),
-            nn.Linear(hidden, 2 * tensor_channels),
+            nn.Linear(hidden, emb_dim + 2 * tensor_channels),
         )
         self.mp2_node_t2 = MatrixFreePlanarLinear(
             2, 2, tensor_channels, tensor_channels, dim_n=3, group="O(n)", prune_syzygies=True
         )
 
+        # Per-atom invariant MLP: isotropic stress (1) + Lamé (lambda, mu) (2) + H2/H4 gates
         self.gate_mlp = nn.Sequential(
             nn.Linear(emb_dim + 2 * tensor_channels, hidden),
             nn.SiLU(),
-            nn.Linear(hidden, 1 + tensor_channels + tensor_channels * tensor_channels),
+            nn.Linear(hidden, 3 + tensor_channels + tensor_channels * tensor_channels),
         )
 
+        # Equivariant channel bottleneck before 4->4 readout (prevents small-data overfitting)
         in_4 = tensor_channels + tensor_channels * tensor_channels
+        self.rank4_mix = nn.Parameter(torch.randn(rank4_bottleneck, in_4) * (1.0 / math.sqrt(in_4)))
+
         self.readout_stress_2 = MatrixFreePlanarLinear(
             2, 2, tensor_channels, 1, dim_n=3, group="O(n)", prune_syzygies=True
         )
         self.readout_stress_4 = MatrixFreePlanarLinear(
-            4, 2, in_4, 1, dim_n=3, group="O(n)", prune_syzygies=True
+            4, 2, rank4_bottleneck, 1, dim_n=3, group="O(n)", prune_syzygies=True
         )
-        self.readout_stiffness = MatrixFreePlanarLinear(
-            4, 4, in_4, 1, dim_n=3, group="O(n)", prune_syzygies=True
+        self.readout_stiff_2 = MatrixFreePlanarLinear(
+            2, 4, tensor_channels, 1, dim_n=3, group="O(n)", prune_syzygies=True
+        )
+        self.readout_stiff_4 = MatrixFreePlanarLinear(
+            4, 4, rank4_bottleneck, 1, dim_n=3, group="O(n)", prune_syzygies=True
         )
 
     def _run_graph(
@@ -277,7 +294,7 @@ class CartesianElasticityMPNN(nn.Module):
             hj = h.unsqueeze(1).expand(B, N, K, -1)
         else:
             batch_ar = torch.arange(B, device=species.device)[:, None, None]
-            hj = h[batch_ar, nbr_idx]  # (B, N, K, emb_dim)
+            hj = h[batch_ar, nbr_idx]
 
         # Layer 1
         m1 = self.mp1_edge(torch.cat([rbf, hi, hj], dim=-1)) * cutoff.unsqueeze(-1)
@@ -285,7 +302,7 @@ class CartesianElasticityMPNN(nn.Module):
         w_t2_1 = m1[..., -2 * C : -C]
         w_t4_1 = m1[..., -C:]
 
-        h = (h + dh1.sum(dim=2)) * m.unsqueeze(-1)
+        h = self.norm1(h + dh1.sum(dim=2)) * m.unsqueeze(-1)
         H2 = torch.einsum("nakc,naki,nakj->nacij", w_t2_1, unit, unit)
         H2 = self.mp1_node_t2(H2.reshape(B * N, C, 3, 3)).reshape(B, N, C, 3, 3) * m[:, :, None, None, None]
 
@@ -294,20 +311,23 @@ class CartesianElasticityMPNN(nn.Module):
             / n_valid[:, None, None, None, None, None]
         )
 
-        # Layer 2
+        # Layer 2 (updates BOTH scalar h and rank-2 H2)
         if nbr_idx is None:
             H2_nbr = H2.unsqueeze(1).expand(B, N, K, C, 3, 3)
             hj2 = h.unsqueeze(1).expand(B, N, K, -1)
         else:
             batch_ar = torch.arange(B, device=species.device)[:, None, None]
-            H2_nbr = H2[batch_ar, nbr_idx]  # (B, N, K, C, 3, 3)
+            H2_nbr = H2[batch_ar, nbr_idx]
             hj2 = h[batch_ar, nbr_idx]
 
         u_H2_u = torch.einsum("naki,nakcij,nakj->nakc", unit, H2_nbr, unit)
         hi2 = h.unsqueeze(2).expand(B, N, K, -1)
         m2 = self.mp2_edge(torch.cat([rbf, hi2, hj2, u_H2_u], dim=-1)) * cutoff.unsqueeze(-1)
-        w_geo, w_msg = m2.chunk(2, dim=-1)
+        dh2 = m2[..., : -2 * C]
+        w_geo = m2[..., -2 * C : -C]
+        w_msg = m2[..., -C:]
 
+        h = self.norm2(h + dh2.sum(dim=2)) * m.unsqueeze(-1)
         H2_upd = torch.einsum("nakc,naki,nakj->nacij", w_geo, unit, unit) + torch.einsum(
             "nakc,nakcij->nacij", w_msg, H2_nbr
         )
@@ -315,33 +335,49 @@ class CartesianElasticityMPNN(nn.Module):
             H2 + self.mp2_node_t2(H2_upd.reshape(B * N, C, 3, 3)).reshape(B, N, C, 3, 3)
         ) * m[:, :, None, None, None]
 
-        # Per-atom invariant gating before pooling
+        # Per-atom invariant gating + isotropic Lamé (lambda, mu) scalars
         inv_tr = H2.diagonal(dim1=-2, dim2=-1).sum(dim=-1)
         inv_sq = (H2 * H2).sum(dim=(-2, -1))
         invs = torch.cat([inv_tr, inv_sq], dim=-1)
         invs = torch.sign(invs) * torch.log1p(invs.abs())
 
         gates = self.gate_mlp(torch.cat([h, invs], dim=-1))
-        g_iso = gates[..., :1] * m.unsqueeze(-1)
-        g_h2 = (1.0 + gates[..., 1 : 1 + C]) * m.unsqueeze(-1)
-        g_h4 = ((1.0 + gates[..., 1 + C :]) * m.unsqueeze(-1)).reshape(B, N, C, C)
+        g_iso = gates[..., 0:1] * m.unsqueeze(-1)
+        lam_atom = gates[..., 1:2] * m.unsqueeze(-1)
+        mu_atom = gates[..., 2:3] * m.unsqueeze(-1)
+        g_h2 = (1.0 + gates[..., 3 : 3 + C]) * m.unsqueeze(-1)
+        g_h4 = ((1.0 + gates[..., 3 + C :]) * m.unsqueeze(-1)).reshape(B, N, C, C)
 
         H2_pool = torch.einsum("nac,nacij->ncij", g_h2, H2) / n_valid[:, None, None, None]
         H4_mb_pool = (
             torch.einsum("nacd,nacij,nadpq->ncdijpq", g_h4, H2, H2).reshape(B, CC, 3, 3, 3, 3)
             / n_valid[:, None, None, None, None, None]
         )
-        H4_all = torch.cat([B4_pool, H4_mb_pool], dim=1)
+        H4_all = torch.cat([B4_pool, H4_mb_pool], dim=1)  # (B, C + C^2, 3, 3, 3, 3)
+        H4_compact = torch.einsum("oc,bcijkl->boijkl", self.rank4_mix, H4_all)
 
-        I3 = torch.eye(3, device=dist.device, dtype=dist.dtype).unsqueeze(0)
+        I3 = torch.eye(3, device=dist.device, dtype=dist.dtype)
         stress = (
-            (g_iso.sum(dim=1) / n_valid.unsqueeze(-1)).unsqueeze(-1) * I3
+            (g_iso.sum(dim=1) / n_valid.unsqueeze(-1)).unsqueeze(-1) * I3.unsqueeze(0)
             + self.readout_stress_2(H2_pool).squeeze(1)
-            + self.readout_stress_4(H4_all).squeeze(1)
+            + self.readout_stress_4(H4_compact).squeeze(1)
         )
         stress = 0.5 * (stress + stress.transpose(-2, -1))
 
-        stiff = self.readout_stiffness(H4_all).squeeze(1)
+        # Isotropic Lamé elasticity basis: lam * (I_ij I_kl) + mu * (I_ik I_jl + I_il I_jk)
+        lam = (lam_atom.sum(dim=1) / n_valid.unsqueeze(-1)).view(B, 1, 1, 1, 1)
+        mu = (mu_atom.sum(dim=1) / n_valid.unsqueeze(-1)).view(B, 1, 1, 1, 1)
+        iso_bulk = torch.einsum("ij,kl->ijkl", I3, I3).unsqueeze(0)
+        iso_shear = (
+            torch.einsum("ik,jl->ijkl", I3, I3) + torch.einsum("il,jk->ijkl", I3, I3)
+        ).unsqueeze(0)
+
+        stiff = (
+            lam * iso_bulk
+            + mu * iso_shear
+            + self.readout_stiff_2(H2_pool).squeeze(1)
+            + self.readout_stiff_4(H4_compact).squeeze(1)
+        )
         stiff = 0.5 * (stiff + stiff.permute(0, 2, 1, 3, 4))
         stiff = 0.5 * (stiff + stiff.permute(0, 1, 2, 4, 3))
         stiff = 0.5 * (stiff + stiff.permute(0, 3, 4, 1, 2))
