@@ -10,12 +10,14 @@ from planar_eq.diagrams import (
 )
 from planar_eq.layers import MatrixFreePlanarLinear, PlanarQuadraticBlock
 from planar_eq.ops import apply_factorization, symplectic_form
+from planar_eq.symplectic import SymplecticPlanarFlow
 
 __all__ = [
     "Factorization",
     "MatrixFreePlanarLinear",
     "PlanarDiagram",
     "PlanarQuadraticBlock",
+    "SymplecticPlanarFlow",
     "apply_factorization",
     "generate_basis",
     "generate_brauer_basis",

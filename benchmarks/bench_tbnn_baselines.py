@@ -16,9 +16,73 @@ from torch.utils.data import DataLoader, TensorDataset
 from planar_eq.cfd import (
     InvariantGatedPlanarClosure,
     nonlinear_pope_target,
+    project_realizable,
     realizability_metrics,
     sample_incompressible_flow_gradients,
 )
+
+
+class LingTBNN(nn.Module):
+    """Faithful Ling et al. (2016) Tensor Basis Neural Network.
+
+    Uses Pope's (1975) exact 5 scalar invariants and 10 symmetric traceless
+    integrity basis tensors T^(1)...T^(10), with an MLP mapping log1p-scaled
+    invariants to basis coefficients g_1...g_10.
+    """
+
+    def __init__(self, hidden: int = 32, realizable: bool = False):
+        super().__init__()
+        self.realizable = realizable
+        self.mlp = nn.Sequential(
+            nn.Linear(5, hidden),
+            nn.SiLU(),
+            nn.Linear(hidden, hidden),
+            nn.SiLU(),
+            nn.Linear(hidden, 10),
+        )
+
+    @staticmethod
+    def _trace(M: torch.Tensor) -> torch.Tensor:
+        return M.diagonal(dim1=-2, dim2=-1).sum(dim=-1)
+
+    def forward(self, S: torch.Tensor, O: torch.Tensor) -> torch.Tensor:
+        B = S.shape[0]
+        I3 = torch.eye(3, device=S.device, dtype=S.dtype).unsqueeze(0).expand(B, 3, 3)
+
+        S2 = S @ S
+        O2 = O @ O
+        S3 = S2 @ S
+        O2S = O2 @ S
+        SO2 = S @ O2
+        O2S2 = O2 @ S2
+        S2O2 = S2 @ O2
+
+        tr_S2 = self._trace(S2)
+        tr_O2 = self._trace(O2)
+        tr_S3 = self._trace(S3)
+        tr_O2S = self._trace(O2S)
+        tr_O2S2 = self._trace(O2S2)
+
+        inv = torch.stack([tr_S2, tr_O2, tr_S3, tr_O2S, tr_O2S2], dim=-1)
+        inv_scaled = torch.sign(inv) * torch.log1p(inv.abs())
+        g = self.mlp(inv_scaled)  # (B, 10)
+
+        T1 = S
+        T2 = S @ O - O @ S
+        T3 = S2 - (tr_S2[:, None, None] / 3.0) * I3
+        T4 = O2 - (tr_O2[:, None, None] / 3.0) * I3
+        T5 = O @ S2 - S2 @ O
+        T6 = O2S + SO2 - (2.0 * tr_O2S[:, None, None] / 3.0) * I3
+        T7 = O @ S @ O2 - O2 @ S @ O
+        T8 = S @ O @ S2 - S2 @ O @ S
+        T9 = O2S2 + S2O2 - (2.0 * tr_O2S2[:, None, None] / 3.0) * I3
+        T10 = O @ S2O2 - O2S2 @ O
+
+        T = torch.stack([T1, T2, T3, T4, T5, T6, T7, T8, T9, T10], dim=1)  # (B, 10, 3, 3)
+        b = torch.einsum("bk,bkij->bij", g, T)
+        if self.realizable:
+            return project_realizable(b, mode="soft_clip")
+        return b
 
 
 class UnconstrainedMLP(nn.Module):
@@ -120,6 +184,8 @@ def main():
     configs = [
         ("Linear Eddy Viscosity (Boussinesq)", LinearEddyViscosity(), 25, 1e-2),
         ("Unconstrained MLP (18-64-64-9)", UnconstrainedMLP(hidden=64), 40, 5e-3),
+        ("Ling et al. (2016) TBNN (10-basis, raw)", LingTBNN(hidden=32, realizable=False), 40, 8e-3),
+        ("Ling et al. (2016) TBNN (10-basis, Realizable)", LingTBNN(hidden=32, realizable=True), 40, 8e-3),
         ("InvariantGatedPlanarClosure (Realizable)", InvariantGatedPlanarClosure(realizable=True), 40, 8e-3),
     ]
 

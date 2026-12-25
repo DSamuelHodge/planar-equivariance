@@ -89,7 +89,9 @@ class QuantumPlanarLinear(nn.Module):
     ) -> torch.Tensor:
         lr = self.log_r if log_r is None else log_r
         gm = self.gamma if gamma is None else gamma
-        _, cap, cup, R, R_inv = build_uq_sl2_primitives(lr, gm)
+        _, cap, cup, R, R_inv = build_uq_sl2_primitives(
+            lr, gm, use_complex=(self.q_mode != "real")
+        )
         w = self.weight.to(cap.dtype) if torch.is_complex(cap) else self.weight
         out: Optional[torch.Tensor] = None
         for idx, fac in enumerate(self.basis):

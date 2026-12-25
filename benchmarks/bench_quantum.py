@@ -40,7 +40,7 @@ def run_phase_recovery_sweep(device: torch.device) -> None:
         delta_true = (0.5 * (q_true + 1.0 / q_true)).real
         h_bond = build_pauli_xxz_bond(q=q_true, J=true_J, device=device, dtype=torch.complex64)
         with torch.no_grad():
-            y = torch.stack([apply_xxz_matrix_free(p, L, h_bond) for p in psi], dim=0)
+            y = apply_xxz_matrix_free(psi, L, h_bond)
 
         model = QuantumPlanarXXZ(
             L=L, q_init_r=r_init, q_init_gamma=g_init, q_mode=mode

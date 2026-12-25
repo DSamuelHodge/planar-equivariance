@@ -33,15 +33,21 @@ class BraidedFactorization:
 def build_uq_sl2_primitives(
     log_r: torch.Tensor,
     gamma: torch.Tensor,
+    use_complex: bool | None = None,
 ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
     """Differentiably construct `(q, cap, cup, R_check, R_check_inv)` from `(log_r, gamma)`.
 
     Sets `q = exp(log_r + i * gamma)` and `A = q^(1/2) = exp(0.5 * (log_r + i * gamma))`.
-    When both inputs are real tensors with `gamma == 0`, returns real tensors automatically
-    if `complex` is not needed; otherwise returns complex tensors supporting full autograd
-    into both `log_r` and `gamma`.
+    Pass `use_complex` explicitly in hot paths (e.g. `q_mode != "real"`) to avoid
+    host-device syncs on GPU and TPU/XLA.
     """
-    use_complex = torch.is_complex(log_r) or torch.is_complex(gamma) or gamma.requires_grad or bool((gamma != 0).any().item())
+    if use_complex is None:
+        use_complex = (
+            torch.is_complex(log_r)
+            or torch.is_complex(gamma)
+            or gamma.requires_grad
+            or bool((gamma != 0).any().item())
+        )
     if use_complex:
         z = torch.complex(log_r, gamma)
         A = torch.exp(0.5 * z)

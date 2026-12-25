@@ -231,7 +231,7 @@ def test_mps_vqe_energy_and_grad_small_chain():
     assert e1.item() <= e0.item() + 1e-4
 
 
-@pytest.mark.parametrize("L", [12, 50])
+@pytest.mark.parametrize("L", [12, 50, 100])
 def test_mps_vqe_scales_to_large_L(L):
     torch.manual_seed(0)
     vqe = MPSQuantumPlanarVQE(
@@ -246,3 +246,45 @@ def test_mps_vqe_scales_to_large_L(L):
     e.backward()
     assert torch.isfinite(e) and torch.isfinite(var)
     assert vqe.gamma.grad is not None and torch.isfinite(vqe.gamma.grad)
+
+
+@pytest.mark.parametrize("dtype", [torch.float64, torch.complex128])
+def test_batched_safe_svd_degenerate_autograd(dtype):
+    eye = torch.eye(4, dtype=dtype).unsqueeze(0).repeat(5, 1, 1)
+    M = eye.clone().detach().requires_grad_(True)
+    U, S, Vh = safe_svd(M)
+    loss = (U.abs().pow(2) * S.unsqueeze(1)).sum() + Vh.abs().pow(2).sum()
+    loss.backward()
+    assert M.grad is not None and torch.isfinite(M.grad).all()
+
+
+def test_joint_xxz_discovery_with_longitudinal_field():
+    torch.manual_seed(5)
+    L = 4
+    true_gamma = math.pi / 3.0
+    true_q = cmath.exp(1j * true_gamma)
+    true_J = 1.6
+    true_hz = 0.55
+
+    psi = torch.randn(128, 1 << L, dtype=torch.complex64)
+    psi = psi / psi.norm(dim=-1, keepdim=True)
+    h_bond = build_pauli_xxz_bond(q=true_q, J=true_J, dtype=torch.complex64)
+    with torch.no_grad():
+        y = apply_xxz_matrix_free(psi, L, h_bond, h_z=true_hz)
+
+    model = QuantumPlanarXXZ(
+        L=L, q_init_gamma=0.15, q_mode="unit_circle", uniform_J=True, learn_hz=True
+    )
+    opt = torch.optim.Adam(model.parameters(), lr=0.06)
+    for _ in range(300):
+        opt.zero_grad()
+        loss = (model(psi) - y).abs().pow(2).mean()
+        loss.backward()
+        opt.step()
+
+    delta_learn = (0.5 * (model.q + 1.0 / model.q)).real.item()
+    J_learn = model.bond_couplings.item()
+    hz_learn = model.h_z.item()
+    assert abs(delta_learn - 0.5) < 1e-3
+    assert abs(J_learn - true_J) < 1e-2
+    assert abs(hz_learn - true_hz) < 1e-2
