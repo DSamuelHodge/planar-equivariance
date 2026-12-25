@@ -64,8 +64,9 @@ All four directions below stay **100% inside exact $O(3)$ diagrammatic / Brauer 
 
 ---
 
-## 4. Next Steps on This PR
+## 4. Progress & Next Steps on PR #1 (`feat/elasticity-mpnn-v2`)
 
-1. Implement **Direction A** (symmetry-aware `prune_dependent_basis` in `diagrams.py`) with unit tests verifying exact $O(3)$ equivariance and exact basis dimension on symmetric/Voigt tensors.
-2. Implement **Direction B** (Cartesian STF projection helper in `ops.py` / `molecular.py`) and verify orthogonality of `0e`, `2e`, `4e` components in Cartesian form.
-3. Implement **Direction C** (exact $1/V$ intensive pooling in `bench_real_data.py` & `CartesianElasticityMPNN`) and benchmark ablation-by-ablation on T4 against `e3nn`.
+- [x] **Direction A (Implemented):** Symmetry-restricted Brauer-quotient pruning (`in_symmetrizer` / `out_symmetrizer` in `prune_dependent_basis` & `MatrixFreePlanarLinear`, plus exact $O(n)$-equivariant `symmetrize_rank2`, `symmetrize_minor_rank4`, `symmetrize_voigt`, `symmetrize_total_rank4` in `ops.py`). Verified exact Schur's lemma dimensions (`2->2 STF: 1`, `2->4 Voigt: 2`, `4->4 STF->Voigt: 1`, `4->4 TotalSym->Voigt: 5`, `4->4 Voigt->Voigt: 9`, `4->4 MinorSym->Voigt: 11`).
+- [x] **Direction B (Implemented):** Exact Cartesian STF Brauer-trace idempotents (`decompose_stf_rank2`, `project_stf_rank2`, `decompose_stf_rank4`, `project_stf_rank4`, `unit_vector_stf2`, `unit_vector_stf4`) wired into `CartesianElasticityMPNN` using pool-before-STF linearity and complete `2e` invariants $(\operatorname{tr}(H_2^2), \operatorname{tr}(H_2^3))$.
+- [ ] **Colab T4 Ablation:** Run `benchmarks/bench_real_data.py` on `feat/elasticity-mpnn-v2` to measure Direction A + B impact vs. `636e999` (`R^2 = 0.7635`) and `e3nn` (`R^2 = 0.8011`).
+- [ ] **Direction C / D (Next if needed):** Exact $1/V$ unit-cell volume intensive pooling and physicochemical scalar priors for rare elements.

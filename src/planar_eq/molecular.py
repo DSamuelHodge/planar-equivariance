@@ -23,6 +23,13 @@ import torch
 import torch.nn as nn
 
 from planar_eq.layers import MatrixFreePlanarLinear
+from planar_eq.ops import (
+    project_stf_rank2,
+    project_stf_rank4,
+    symmetrize_minor_rank4,
+    symmetrize_rank2,
+    symmetrize_voigt,
+)
 
 
 class GaussianRadialBasis(nn.Module):
@@ -216,10 +223,11 @@ class CartesianElasticityMPNN(nn.Module):
         r_max: float = 5.0,
         tensor_channels: int = 3,
         hidden: int = 32,
-        rank4_bottleneck: int = 2,
+        rank4_bottleneck: int = 4,
     ) -> None:
         super().__init__()
         self.c = tensor_channels
+        self.register_buffer("eye3", torch.eye(3))
         self.rbf = GaussianRadialBasis(num_rbf=num_rbf, r_max=r_max)
         self.species_emb = nn.Embedding(num_species, emb_dim)
         self.norm1 = nn.LayerNorm(emb_dim)
@@ -230,42 +238,108 @@ class CartesianElasticityMPNN(nn.Module):
             nn.SiLU(),
             nn.Linear(hidden, emb_dim + 2 * tensor_channels),
         )
+        # Pure 2e -> 2e STF rank-2 update (prunes to 1 exact Brauer diagram)
         self.mp1_node_t2 = MatrixFreePlanarLinear(
-            2, 2, tensor_channels, tensor_channels, dim_n=3, group="O(n)", prune_syzygies=True
+            2,
+            2,
+            tensor_channels,
+            tensor_channels,
+            dim_n=3,
+            group="O(n)",
+            prune_syzygies=True,
+            in_symmetrizer=project_stf_rank2,
+            out_symmetrizer=project_stf_rank2,
         )
 
-        # Layer 2 updates BOTH scalar h and rank-2 H2
+        # Layer 2 updates BOTH scalar h (0e) and STF rank-2 H2 (2e)
         self.mp2_edge = nn.Sequential(
             nn.Linear(num_rbf + 2 * emb_dim + tensor_channels, hidden),
             nn.SiLU(),
             nn.Linear(hidden, emb_dim + 2 * tensor_channels),
         )
         self.mp2_node_t2 = MatrixFreePlanarLinear(
-            2, 2, tensor_channels, tensor_channels, dim_n=3, group="O(n)", prune_syzygies=True
+            2,
+            2,
+            tensor_channels,
+            tensor_channels,
+            dim_n=3,
+            group="O(n)",
+            prune_syzygies=True,
+            in_symmetrizer=project_stf_rank2,
+            out_symmetrizer=project_stf_rank2,
         )
 
-        # Per-atom invariant MLP: isotropic stress (1) + Lamé (lambda, mu) (2) + H2/H4 gates
+        # Per-atom invariant MLP using tr(H2^2) and tr(H2^3) (complete O(3) invariants of 2e STF)
         self.gate_mlp = nn.Sequential(
             nn.Linear(emb_dim + 2 * tensor_channels, hidden),
             nn.SiLU(),
             nn.Linear(hidden, 3 + tensor_channels + tensor_channels * tensor_channels),
         )
 
-        # Equivariant channel bottleneck before 4->4 readout (prevents small-data overfitting)
-        in_4 = tensor_channels + tensor_channels * tensor_channels
-        self.rank4_mix = nn.Parameter(torch.randn(rank4_bottleneck, in_4) * (1.0 / math.sqrt(in_4)))
+        # Equivariant channel bottleneck for many-body H2 ⊗ H2 (MinorSym4)
+        in_mb = tensor_channels * tensor_channels
+        self.rank4_mb_mix = nn.Parameter(
+            torch.randn(rank4_bottleneck, in_mb) * (1.0 / math.sqrt(in_mb))
+        )
 
+        # Symmetry-restricted Brauer-quotient readouts (zero collinearity, ~8x fewer diagrams)
         self.readout_stress_2 = MatrixFreePlanarLinear(
-            2, 2, tensor_channels, 1, dim_n=3, group="O(n)", prune_syzygies=True
+            2,
+            2,
+            tensor_channels,
+            1,
+            dim_n=3,
+            group="O(n)",
+            prune_syzygies=True,
+            in_symmetrizer=project_stf_rank2,
+            out_symmetrizer=symmetrize_rank2,
         )
         self.readout_stress_4 = MatrixFreePlanarLinear(
-            4, 2, rank4_bottleneck, 1, dim_n=3, group="O(n)", prune_syzygies=True
+            4,
+            2,
+            rank4_bottleneck,
+            1,
+            dim_n=3,
+            group="O(n)",
+            prune_syzygies=True,
+            in_symmetrizer=symmetrize_minor_rank4,
+            out_symmetrizer=symmetrize_rank2,
         )
+        # 2e -> Voigt4: prunes 15 -> 2 exact orthogonal quadrupolar elasticity diagrams
         self.readout_stiff_2 = MatrixFreePlanarLinear(
-            2, 4, tensor_channels, 1, dim_n=3, group="O(n)", prune_syzygies=True
+            2,
+            4,
+            tensor_channels,
+            1,
+            dim_n=3,
+            group="O(n)",
+            prune_syzygies=True,
+            in_symmetrizer=project_stf_rank2,
+            out_symmetrizer=symmetrize_voigt,
         )
-        self.readout_stiff_4 = MatrixFreePlanarLinear(
-            4, 4, rank4_bottleneck, 1, dim_n=3, group="O(n)", prune_syzygies=True
+        # 4e STF bond pool -> Voigt4: prunes 91 -> 1 exact hexadecapolar/cubic elasticity diagram
+        self.readout_stiff_4_bond = MatrixFreePlanarLinear(
+            4,
+            4,
+            tensor_channels,
+            1,
+            dim_n=3,
+            group="O(n)",
+            prune_syzygies=True,
+            in_symmetrizer=project_stf_rank4,
+            out_symmetrizer=symmetrize_voigt,
+        )
+        # MinorSym4 (H2 ⊗ H2) -> Voigt4: prunes 91 -> 11 exact Voigt-equivariant diagrams
+        self.readout_stiff_4_mb = MatrixFreePlanarLinear(
+            4,
+            4,
+            rank4_bottleneck,
+            1,
+            dim_n=3,
+            group="O(n)",
+            prune_syzygies=True,
+            in_symmetrizer=symmetrize_minor_rank4,
+            out_symmetrizer=symmetrize_voigt,
         )
 
     def _run_graph(
@@ -296,22 +370,29 @@ class CartesianElasticityMPNN(nn.Module):
             batch_ar = torch.arange(B, device=species.device)[:, None, None]
             hj = h[batch_ar, nbr_idx]
 
-        # Layer 1
+        I3 = self.eye3.to(device=dist.device, dtype=dist.dtype)
+
+        # Layer 1: scalar h (0e), STF rank-2 H2 (2e), and pooled STF rank-4 bond tensor (4e)
         m1 = self.mp1_edge(torch.cat([rbf, hi, hj], dim=-1)) * cutoff.unsqueeze(-1)
         dh1 = m1[..., : -2 * C]
         w_t2_1 = m1[..., -2 * C : -C]
         w_t4_1 = m1[..., -C:]
 
         h = self.norm1(h + dh1.sum(dim=2)) * m.unsqueeze(-1)
-        H2 = torch.einsum("nakc,naki,nakj->nacij", w_t2_1, unit, unit)
-        H2 = self.mp1_node_t2(H2.reshape(B * N, C, 3, 3)).reshape(B, N, C, 3, 3) * m[:, :, None, None, None]
+        H2_raw = torch.einsum("nakc,naki,nakj->nacij", w_t2_1, unit, unit)
+        H2 = (
+            self.mp1_node_t2(H2_raw.reshape(B * N, C, 3, 3)).reshape(B, N, C, 3, 3)
+            * m[:, :, None, None, None]
+        )
 
-        B4_pool = (
+        # Pool-before-STF: linearity of project_stf_rank4 avoids (B, N, K, 3, 3, 3, 3) allocation
+        B4_raw = (
             torch.einsum("nakc,naki,nakj,nakp,nakq->ncijpq", w_t4_1, unit, unit, unit, unit)
             / n_valid[:, None, None, None, None, None]
         )
+        B4_stf = project_stf_rank4(B4_raw, eye=I3)
 
-        # Layer 2 (updates BOTH scalar h and rank-2 H2)
+        # Layer 2 (updates BOTH scalar h (0e) and STF rank-2 H2 (2e))
         if nbr_idx is None:
             H2_nbr = H2.unsqueeze(1).expand(B, N, K, C, 3, 3)
             hj2 = h.unsqueeze(1).expand(B, N, K, -1)
@@ -335,10 +416,10 @@ class CartesianElasticityMPNN(nn.Module):
             H2 + self.mp2_node_t2(H2_upd.reshape(B * N, C, 3, 3)).reshape(B, N, C, 3, 3)
         ) * m[:, :, None, None, None]
 
-        # Per-atom invariant gating + isotropic Lamé (lambda, mu) scalars
-        inv_tr = H2.diagonal(dim1=-2, dim2=-1).sum(dim=-1)
-        inv_sq = (H2 * H2).sum(dim=(-2, -1))
-        invs = torch.cat([inv_tr, inv_sq], dim=-1)
+        # Complete O(3) polynomial invariants of 2e STF matrix H2: tr(H2^2) and tr(H2^3)
+        inv2 = (H2 * H2).sum(dim=(-2, -1))
+        inv3 = torch.einsum("...ij,...jk,...ki->...", H2, H2, H2)
+        invs = torch.cat([inv2, inv3], dim=-1)
         invs = torch.sign(invs) * torch.log1p(invs.abs())
 
         gates = self.gate_mlp(torch.cat([h, invs], dim=-1))
@@ -353,18 +434,20 @@ class CartesianElasticityMPNN(nn.Module):
             torch.einsum("nacd,nacij,nadpq->ncdijpq", g_h4, H2, H2).reshape(B, CC, 3, 3, 3, 3)
             / n_valid[:, None, None, None, None, None]
         )
-        H4_all = torch.cat([B4_pool, H4_mb_pool], dim=1)  # (B, C + C^2, 3, 3, 3, 3)
-        H4_compact = torch.einsum("oc,bcijkl->boijkl", self.rank4_mix, H4_all)
+        H4_mb_compact = torch.einsum("oc,bcijkl->boijkl", self.rank4_mb_mix, H4_mb_pool)
 
-        I3 = torch.eye(3, device=dist.device, dtype=dist.dtype)
         stress = (
             (g_iso.sum(dim=1) / n_valid.unsqueeze(-1)).unsqueeze(-1) * I3.unsqueeze(0)
             + self.readout_stress_2(H2_pool).squeeze(1)
-            + self.readout_stress_4(H4_compact).squeeze(1)
+            + self.readout_stress_4(H4_mb_compact).squeeze(1)
         )
-        stress = 0.5 * (stress + stress.transpose(-2, -1))
+        stress = symmetrize_rank2(stress)
 
-        # Isotropic Lamé elasticity basis: lam * (I_ij I_kl) + mu * (I_ik I_jl + I_il I_jk)
+        # Orthogonal O(3) elasticity decomposition:
+        #   0e: Lamé (lam * I_ij I_kl + mu * (I_ik I_jl + I_il I_jk))
+        #   2e: readout_stiff_2(H2_pool)          (2 exact Voigt diagrams)
+        #   4e: readout_stiff_4_bond(B4_stf)      (1 exact Voigt diagram)
+        #   many-body (0e+2e+4e): readout_stiff_4_mb(H4_mb_compact) (11 exact Voigt diagrams)
         lam = (lam_atom.sum(dim=1) / n_valid.unsqueeze(-1)).view(B, 1, 1, 1, 1)
         mu = (mu_atom.sum(dim=1) / n_valid.unsqueeze(-1)).view(B, 1, 1, 1, 1)
         iso_bulk = torch.einsum("ij,kl->ijkl", I3, I3).unsqueeze(0)
@@ -376,11 +459,10 @@ class CartesianElasticityMPNN(nn.Module):
             lam * iso_bulk
             + mu * iso_shear
             + self.readout_stiff_2(H2_pool).squeeze(1)
-            + self.readout_stiff_4(H4_compact).squeeze(1)
+            + self.readout_stiff_4_bond(B4_stf).squeeze(1)
+            + self.readout_stiff_4_mb(H4_mb_compact).squeeze(1)
         )
-        stiff = 0.5 * (stiff + stiff.permute(0, 2, 1, 3, 4))
-        stiff = 0.5 * (stiff + stiff.permute(0, 1, 2, 4, 3))
-        stiff = 0.5 * (stiff + stiff.permute(0, 3, 4, 1, 2))
+        stiff = symmetrize_voigt(stiff)
         return stress, stiff
 
     def forward(

@@ -352,3 +352,173 @@ def apply_factorization(
     if g == "sn":
         return _apply_sn_matrix_free(fac, x, dim_n=dim_n)
     return _apply_classical_matrix_free(fac, x, dim_n=dim_n, group_key=g, eye=eye, symp_j=symp_j)
+
+
+# ---------------------------------------------------------------------------
+# O(n)-equivariant index symmetrizers & Brauer-trace STF idempotents
+# ---------------------------------------------------------------------------
+
+
+def symmetrize_rank2(t: torch.Tensor) -> torch.Tensor:
+    """Project trailing 2 spatial axes `(..., i, j)` onto symmetric rank-2 tensors."""
+    return 0.5 * (t + t.transpose(-2, -1))
+
+
+def symmetrize_minor_rank4(t: torch.Tensor) -> torch.Tensor:
+    """Project trailing 4 spatial axes `(..., i, j, k, l)` onto minor-symmetric tensors.
+
+    Enforces `T_{ijkl} = T_{jikl} = T_{ijlk}` (e.g., outer products of symmetric rank-2 tensors).
+    """
+    t = 0.5 * (t + t.transpose(-4, -3))
+    t = 0.5 * (t + t.transpose(-2, -1))
+    return t
+
+
+def symmetrize_voigt(t: torch.Tensor) -> torch.Tensor:
+    """Project trailing 4 spatial axes `(..., i, j, k, l)` onto Voigt elasticity symmetry.
+
+    Enforces minor symmetries `C_{ijkl} = C_{jikl} = C_{ijlk}` and major symmetry `C_{ijkl} = C_{klij}`.
+    """
+    t = 0.5 * (t + t.transpose(-4, -3))
+    t = 0.5 * (t + t.transpose(-2, -1))
+    t = 0.5 * (t + t.transpose(-4, -2).transpose(-3, -1))
+    return t
+
+
+def symmetrize_total_rank4(t: torch.Tensor) -> torch.Tensor:
+    """Project trailing 4 spatial axes `(..., i, j, k, l)` onto totally symmetric rank-4 tensors.
+
+    Uses the 3 cosets of the 8-element Voigt subgroup D_4 inside S_4 (exact average over all 24
+    index permutations in 5 tensor operations).
+    """
+    v = symmetrize_voigt(t)
+    return (v + v.transpose(-3, -2) + v.transpose(-3, -1)) / 3.0
+
+
+def decompose_stf_rank2(
+    t: torch.Tensor,
+    eye: Optional[torch.Tensor] = None,
+) -> Tuple[torch.Tensor, torch.Tensor]:
+    """Decompose a rank-2 tensor `(..., n, n)` into orthogonal O(n) Brauer-trace strata.
+
+    Returns:
+        `(t_iso, t_stf)` where:
+          - `t_iso = (tr(T) / n) * I`  (pure `0e` isotropic part)
+          - `t_stf = sym(T) - t_iso`   (pure `2e` symmetric trace-free part)
+    """
+    n = t.shape[-1]
+    t_sym = symmetrize_rank2(t)
+    I = eye if eye is not None else torch.eye(n, device=t.device, dtype=t.dtype)
+    tr_n = t_sym.diagonal(dim1=-2, dim2=-1).sum(dim=-1) / float(n)
+    t_iso = tr_n.unsqueeze(-1).unsqueeze(-1) * I
+    t_stf = t_sym - t_iso
+    return t_iso, t_stf
+
+
+def project_stf_rank2(
+    t: torch.Tensor,
+    eye: Optional[torch.Tensor] = None,
+) -> torch.Tensor:
+    """Project a rank-2 tensor `(..., n, n)` onto its symmetric trace-free (`2e`) component."""
+    _, t_stf = decompose_stf_rank2(t, eye=eye)
+    return t_stf
+
+
+def decompose_stf_rank4(
+    t: torch.Tensor,
+    eye: Optional[torch.Tensor] = None,
+) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Decompose a rank-4 tensor `(..., n, n, n, n)` (after total symmetrization) into
+    mutually orthogonal O(n) Brauer-trace strata `(S_0, S_2, S_4)` (`0e ⊕ 2e ⊕ 4e`).
+
+    For any totally symmetric `S = S_0 + S_2 + S_4` in R^n:
+      - `S_0 = [s / (n(n+2))] * sym_3(delta ⊗ delta)`
+      - `S_2 = [1 / (n+4)] * sym_6(delta ⊗ A_stf)` where `A_{ij} = sum_k S_{ijkk}`
+      - `S_4 = S - S_2 - S_0` (exact symmetric trace-free `4e` component)
+    """
+    n = t.shape[-1]
+    S = symmetrize_total_rank4(t)
+    I = eye if eye is not None else torch.eye(n, device=t.device, dtype=t.dtype)
+
+    # Single trace A_{ij} = sum_k S_{ijkk} and double trace s = tr(A)
+    A = S.diagonal(dim1=-2, dim2=-1).sum(dim=-1)  # (..., n, n)
+    s = A.diagonal(dim1=-2, dim2=-1).sum(dim=-1)  # (...)
+    A_stf = A - (s / float(n)).unsqueeze(-1).unsqueeze(-1) * I
+
+    # sym_3(delta ⊗ delta)_{ijkl}
+    sym3_dd = (
+        torch.einsum("ij,kl->ijkl", I, I)
+        + torch.einsum("ik,jl->ijkl", I, I)
+        + torch.einsum("il,jk->ijkl", I, I)
+    )
+    S_0 = (s / float(n * (n + 2))).reshape(*s.shape, 1, 1, 1, 1) * sym3_dd
+
+    # sym_6(delta ⊗ A_stf)_{ijkl}
+    sym6_dA = (
+        torch.einsum("ij,...kl->...ijkl", I, A_stf)
+        + torch.einsum("ik,...jl->...ijkl", I, A_stf)
+        + torch.einsum("il,...jk->...ijkl", I, A_stf)
+        + torch.einsum("jk,...il->...ijkl", I, A_stf)
+        + torch.einsum("jl,...ik->...ijkl", I, A_stf)
+        + torch.einsum("kl,...ij->...ijkl", I, A_stf)
+    )
+    S_2 = sym6_dA / float(n + 4)
+    S_4 = S - S_2 - S_0
+    return S_0, S_2, S_4
+
+
+def project_stf_rank4(
+    t: torch.Tensor,
+    eye: Optional[torch.Tensor] = None,
+) -> torch.Tensor:
+    """Project a rank-4 tensor `(..., n, n, n, n)` onto its symmetric trace-free (`4e`) component."""
+    _, _, S_4 = decompose_stf_rank4(t, eye=eye)
+    return S_4
+
+
+def unit_vector_stf2(
+    u: torch.Tensor,
+    eye: Optional[torch.Tensor] = None,
+) -> torch.Tensor:
+    """Compute exact symmetric trace-free rank-2 tensor `u_i u_j - (||u||^2 / n) delta_{ij}`."""
+    n = u.shape[-1]
+    I = eye if eye is not None else torch.eye(n, device=u.device, dtype=u.dtype)
+    r2 = (u * u).sum(dim=-1)
+    return torch.einsum("...i,...j->...ij", u, u) - (r2 / float(n)).unsqueeze(-1).unsqueeze(-1) * I
+
+
+def unit_vector_stf4(
+    u: torch.Tensor,
+    eye: Optional[torch.Tensor] = None,
+) -> torch.Tensor:
+    """Compute exact symmetric trace-free rank-4 (`4e`) harmonic tensor from vector `u: (..., n)`.
+
+    Uses the closed-form Brauer-trace idempotent:
+        STF_4(u) = u^{⊗4} - [||u||^2 / (n+4)] sym_6(delta ⊗ u^{⊗2})
+                   + [||u||^4 / ((n+2)(n+4))] sym_3(delta ⊗ delta)
+    For n=3 and ||u||=1 this reduces to:
+        u_i u_j u_k u_l - (1/7) sym_6(delta_{ij} u_k u_l) + (1/35) sym_3(delta_{ij} delta_{kl}).
+    """
+    n = u.shape[-1]
+    I = eye if eye is not None else torch.eye(n, device=u.device, dtype=u.dtype)
+    r2 = (u * u).sum(dim=-1)  # (...)
+    uu = torch.einsum("...i,...j->...ij", u, u)
+    uuuu = torch.einsum("...ij,...kl->...ijkl", uu, uu)
+
+    sym6_duu = (
+        torch.einsum("ij,...kl->...ijkl", I, uu)
+        + torch.einsum("ik,...jl->...ijkl", I, uu)
+        + torch.einsum("il,...jk->...ijkl", I, uu)
+        + torch.einsum("jk,...il->...ijkl", I, uu)
+        + torch.einsum("jl,...ik->...ijkl", I, uu)
+        + torch.einsum("kl,...ij->...ijkl", I, uu)
+    )
+    sym3_dd = (
+        torch.einsum("ij,kl->ijkl", I, I)
+        + torch.einsum("ik,jl->ijkl", I, I)
+        + torch.einsum("il,jk->ijkl", I, I)
+    )
+
+    c2 = (r2 / float(n + 4)).reshape(*r2.shape, 1, 1, 1, 1)
+    c0 = ((r2 * r2) / float((n + 2) * (n + 4))).reshape(*r2.shape, 1, 1, 1, 1)
+    return uuuu - c2 * sym6_duu + c0 * sym3_dd

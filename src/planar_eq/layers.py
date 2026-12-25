@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Optional, Sequence
+from typing import Callable, Optional, Sequence
 
 import torch
 import torch.nn as nn
@@ -36,6 +36,12 @@ class MatrixFreePlanarLinear(nn.Module):
                         matrix-free randomized probes at initialization.
         bias:         If True and `out_order == 0` (or `group == 'S_n'`), add an
                       equivariant bias parameter.
+        in_symmetrizer:  Optional O(n)-equivariant projection applied to inputs (and during
+                         basis pruning) to restrict the domain to a symmetric subspace
+                         (e.g., `symmetrize_rank2`, `symmetrize_minor_rank4`, `project_stf_rank4`).
+        out_symmetrizer: Optional O(n)-equivariant projection applied to outputs (and during
+                         basis pruning) to restrict the codomain to a symmetric subspace
+                         (e.g., `symmetrize_voigt`). Automatically enables quotient pruning.
     """
 
     def __init__(
@@ -48,6 +54,8 @@ class MatrixFreePlanarLinear(nn.Module):
         group: str = "O(n)",
         prune_syzygies: bool = False,
         bias: bool = False,
+        in_symmetrizer: Optional[Callable[[torch.Tensor], torch.Tensor]] = None,
+        out_symmetrizer: Optional[Callable[[torch.Tensor], torch.Tensor]] = None,
     ) -> None:
         super().__init__()
         self.in_order = in_order
@@ -56,6 +64,8 @@ class MatrixFreePlanarLinear(nn.Module):
         self.out_channels = out_channels
         self.dim_n = dim_n
         self.group = normalize_group(group)
+        self.in_symmetrizer = in_symmetrizer
+        self.out_symmetrizer = out_symmetrizer
 
         basis: Sequence[Factorization] = generate_basis(
             in_order=in_order,
@@ -63,13 +73,15 @@ class MatrixFreePlanarLinear(nn.Module):
             group=self.group,
             dim_n=dim_n,
         )
-        if prune_syzygies:
+        if prune_syzygies or in_symmetrizer is not None or out_symmetrizer is not None:
             basis = prune_dependent_basis(
                 basis=basis,
                 in_order=in_order,
                 out_order=out_order,
                 dim_n=dim_n,
                 group=self.group,
+                in_symmetrizer=in_symmetrizer,
+                out_symmetrizer=out_symmetrizer,
             )
         self.basis = tuple(basis)
 
@@ -116,21 +128,29 @@ class MatrixFreePlanarLinear(nn.Module):
                 f"Expected input with {2 + self.in_order} dims (B, C, *spatial), "
                 f"got shape {tuple(x.shape)}."
             )
-        diag_outs = torch.stack(
-            [
-                apply_factorization(
-                    fac,
-                    x,
-                    dim_n=self.dim_n,
-                    group=self.group,
-                    eye=self.eye,
-                    symp_j=self.symp_j,
-                )
-                for fac in self.basis
-            ],
-            dim=0,
-        )
-        out = torch.einsum("doi,dbi...->bo...", self.weight, diag_outs)
+        if self.in_symmetrizer is not None:
+            x = self.in_symmetrizer(x)
+        if len(self.basis) == 0:
+            out_shape = (x.shape[0], self.out_channels) + (self.dim_n,) * self.out_order
+            out = x.new_zeros(out_shape)
+        else:
+            diag_outs = torch.stack(
+                [
+                    apply_factorization(
+                        fac,
+                        x,
+                        dim_n=self.dim_n,
+                        group=self.group,
+                        eye=self.eye,
+                        symp_j=self.symp_j,
+                    )
+                    for fac in self.basis
+                ],
+                dim=0,
+            )
+            out = torch.einsum("doi,dbi...->bo...", self.weight, diag_outs)
+        if self.out_symmetrizer is not None:
+            out = self.out_symmetrizer(out)
         if self.bias is not None:
             b_shape = (1, self.out_channels) + (1,) * self.out_order
             out = out + self.bias.view(b_shape)

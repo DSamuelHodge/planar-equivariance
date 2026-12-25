@@ -46,6 +46,14 @@ def test_cartesian_polarizability_o3_equivariance_and_permutation_invariance():
 def test_cartesian_elasticity_mpnn_o3_equivariance_and_voigt_symmetry():
     torch.manual_seed(1)
     model = CartesianElasticityMPNN(num_species=3, tensor_channels=2).double()
+
+    # Verify symmetry-restricted Brauer-quotient basis counts (zero collinearity)
+    assert model.mp1_node_t2.num_basis == 1
+    assert model.mp2_node_t2.num_basis == 1
+    assert model.readout_stiff_2.num_basis == 2
+    assert model.readout_stiff_4_bond.num_basis == 1
+    assert model.readout_stiff_4_mb.num_basis == 11
+
     pos = torch.randn(3, 8, 3, dtype=torch.float64) * 1.6
     species = torch.randint(0, 3, (3, 8))
     Q = _random_o3_reflection(seed=22)
