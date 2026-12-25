@@ -56,7 +56,7 @@ b = tbnn(S, Omega)  # strictly symmetric, traceless, realizable, O(3)-equivarian
 
 ## Documentation & Benchmarks
 
-- **Documentation (Blume):** Browse [docs/](docs/) or run `cd docs && npx blume dev` ([Blume](https://useblume.dev/)).
+- **Documentation (Blume):** Live at [dsamuelhodge.github.io/planar-equivariance](https://dsamuelhodge.github.io/planar-equivariance/) (source in [docs/](docs/), preview locally with `cd docs && npm install && npm run dev`).
 - **Technical Report (`v0.1.0`):** See [docs/technical-report.md](docs/technical-report.md).
 - **Benchmarks:** See [BENCHMARKS.md](BENCHMARKS.md) for full Tesla T4 GPU benchmarks (matrix-free `O(n)` scaling, `e3nn` comparisons, Ling et al. 2016 TBNN, $Sp(6)$ symplectic dynamics, real QM7b & Materials Project elasticity, and Track 2 $q$-discovery + $L=100$ MPS scaling).
 

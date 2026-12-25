@@ -1,0 +1,12 @@
+{
+  "name": "planar-equivariance-docs",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "blume dev",
+    "build": "blume build"
+  },
+  "devDependencies": {
+    "blume": "latest"
+  }
+}
