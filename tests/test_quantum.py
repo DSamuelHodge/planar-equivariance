@@ -9,13 +9,16 @@ import torch.nn as nn
 
 from planar_eq.quantum import (
     BASIS_2_TO_2,
+    MPSQuantumPlanarVQE,
     QuantumPlanarLinear,
+    QuantumPlanarNet,
     QuantumPlanarXXZ,
     apply_braid,
     apply_xxz_matrix_free,
     build_pauli_xxz_bond,
     build_uq_sl2_coproducts,
     build_uq_sl2_primitives,
+    compute_energy_and_variance,
     safe_svd,
 )
 
@@ -145,3 +148,101 @@ def test_safe_svd_degenerate_autograd(dtype):
     loss = (U.abs().sum() + S.sum() + Vh.abs().sum())
     loss.backward()
     assert M.grad is not None and torch.isfinite(M.grad).all()
+
+
+def test_quantum_planar_net_hopf_equivariance():
+    torch.manual_seed(7)
+    net = QuantumPlanarNet(
+        in_channels=2,
+        hidden_channels=3,
+        out_channels=2,
+        num_layers=2,
+        q_init_r=1.35,
+        q_init_gamma=0.55,
+        q_mode="complex",
+        dtype=torch.float64,
+    )
+    cop_in = build_uq_sl2_coproducts(net.q, order=4)
+    cop_out = build_uq_sl2_coproducts(net.q, order=2)
+    x = torch.randn(4, 2, 2, 2, 2, 2, dtype=torch.complex128)
+
+    with torch.no_grad():
+        y = net(x)
+        for name in ("E", "F", "K"):
+            dX_in = cop_in[name].reshape(2, 2, 2, 2, 2, 2, 2, 2)
+            dX_out = cop_out[name].reshape(2, 2, 2, 2)
+            x_act = torch.einsum("ijklabcd,mnabcd->mnijkl", dX_in, x)
+            lhs = net(x_act)
+            rhs = torch.einsum("ijkl,bckl->bcij", dX_out, y)
+            assert torch.allclose(lhs, rhs, atol=1e-11), f"QuantumPlanarNet equivariance failed for {name}"
+
+
+def test_quantum_planar_net_autograd_q():
+    torch.manual_seed(3)
+    net = QuantumPlanarNet(
+        in_channels=1,
+        hidden_channels=2,
+        out_channels=1,
+        num_layers=2,
+        q_init_r=1.1,
+        q_init_gamma=0.3,
+        q_mode="complex",
+    )
+    x = torch.randn(8, 1, 2, 2, 2, 2)
+    out = net(x)
+    loss = out.abs().pow(2).mean()
+    loss.backward()
+    assert net.log_r.grad is not None and torch.isfinite(net.log_r.grad)
+    assert net.gamma.grad is not None and torch.isfinite(net.gamma.grad)
+
+
+def test_mps_vqe_energy_and_grad_small_chain():
+    torch.manual_seed(11)
+    L = 6
+    true_q = cmath.exp(1j * (math.pi / 3.0))  # critical Delta = 0.5
+    h_bond = build_pauli_xxz_bond(q=true_q, J=1.0, dtype=torch.complex64)
+
+    vqe = MPSQuantumPlanarVQE(
+        L=L,
+        depth=2,
+        max_bond_dim=6,
+        q_init_gamma=0.4,
+        q_mode="unit_circle",
+    )
+    e0, var0 = vqe.energy(h_bond)
+    assert torch.isfinite(e0) and torch.isfinite(var0)
+    assert var0.item() >= 0.0
+
+    # Verify MPS energy matches exact statevector energy
+    cores = vqe.forward_cores()
+    e_check, _ = compute_energy_and_variance(cores, h_bond)
+    assert torch.allclose(e0, e_check, atol=1e-5)
+
+    # Optimize energy for a few steps and verify finite grads into gamma
+    opt = torch.optim.Adam(vqe.parameters(), lr=0.05)
+    for _ in range(15):
+        opt.zero_grad()
+        e, _ = vqe.energy(h_bond)
+        e.backward()
+        assert vqe.gamma.grad is not None and torch.isfinite(vqe.gamma.grad)
+        opt.step()
+
+    e1, _ = vqe.energy(h_bond)
+    assert e1.item() <= e0.item() + 1e-4
+
+
+@pytest.mark.parametrize("L", [12, 50])
+def test_mps_vqe_scales_to_large_L(L):
+    torch.manual_seed(0)
+    vqe = MPSQuantumPlanarVQE(
+        L=L,
+        depth=1,
+        max_bond_dim=4,
+        q_init_gamma=math.pi / 4.0,
+        q_mode="unit_circle",
+    )
+    h_bond = build_pauli_xxz_bond(q=cmath.exp(1j * math.pi / 4.0), J=1.0, dtype=torch.complex64)
+    e, var = vqe.energy(h_bond)
+    e.backward()
+    assert torch.isfinite(e) and torch.isfinite(var)
+    assert vqe.gamma.grad is not None and torch.isfinite(vqe.gamma.grad)

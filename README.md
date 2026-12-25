@@ -1,6 +1,15 @@
 # planar-equivariance
 
-A **matrix-free equivariant tensor engine** for PyTorch based on Pearce-Crump's diagrammatic factorization (`sigma_in -> planar_mult -> sigma_out`).
+A **matrix-free equivariant tensor engine** and **differentiable quantum-group symmetry toolkit** for PyTorch based on Pearce-Crump's diagrammatic factorization (`sigma_in -> planar_mult -> sigma_out`).
+
+## Why `planar-equivariance`?
+
+> **Other libraries make neural networks and simulators obey a symmetry you already know; `planar-equivariance` executes high-order Cartesian equivariance matrix-free across `O(n)/SO(n)/Sp(n)/S_n` and makes quantum-group symmetry `q` itself differentiable so models can discover it.**
+
+- **vs. `e3nn` / `escnn` / `MACE`:** Those libraries specialize in 3D spherical-harmonic irreps (`SO(3)`/`E(3)`). When you need high-order **Cartesian** tensors or arbitrary `n` across `O(n)`, `SO(n)`, `Sp(n)`, and `S_n`, dense intertwiner bases blow up as $O(n^{l+k})$ (and Levi-Civita as $n^n$). Our matrix-free engine stays flat in VRAM across `n = 3..16`.
+- **vs. `ITensor` / `TeNPy` / `PennyLane`:** Those tools excel at mature tensor-network/circuit simulation with **fixed** symmetry quantum numbers. `planar_eq.quantum` treats complex $q = e^{\log r + i\gamma}$ as a **learnable parameter inside the categorical primitives** (cups, caps, braidings, coproducts) so gradient descent can recover the hidden symmetry from data or energy minimization.
+
+### Track 1 — Classical Matrix-Free Engine (`planar_eq`, `planar_eq.cfd`)
 
 Supports exact equivariance without materializing dense `(n^l, n^k)` basis matrices:
 - **`O(n)`** — Orthogonal group (Brauer algebra, full reflections $\det(R) = \pm 1$)
@@ -13,6 +22,13 @@ Also includes a production-oriented **CFD Turbulence Closure (TBNN)** module (`p
 - Symmetry, tracelessness, and **Lumley triangle realizability** eigenvalue projection (`soft_clip` & exact vectorized bisection `clip`)
 - `McConkeyTurbulenceDataset` loader + synthetic incompressible nonlinear Pope generator
 - PyTorch 2 `ExportedProgram` (`.pt2`) and ONNX export utilities (`planar_eq.export`)
+
+### Track 2 — Differentiable `U_q(sl_2)` & Symmetry Discovery (`planar_eq.quantum`)
+
+- **`build_uq_sl2_primitives(log_r, gamma)`** — differentiable `cap`, `cup`, `R_check`, `R_check_inv` for real gapped ($|\Delta| \ge 1$), unit-circle critical ($q = e^{i\gamma}, |\Delta| \le 1$), and general complex $q$
+- **`QuantumPlanarLinear` / `QuantumPlanarNet`** — braided-planar `U_q(sl_2)`-equivariant layers and multi-layer residual networks with shared learnable complex `q`
+- **`QuantumPlanarXXZ`** — learns $L$-site Pasquier–Saleur XXZ Hamiltonians and recovers hidden `q` across both critical and gapped phases
+- **`MPSQuantumPlanarVQE`** — brickwork dimer-cup MPS ansatz using Lorentzian-broadened complex `safe_svd` that scales to `L = 50+` sites in $O(L \chi^3)$ time
 
 ## Quick Start
 
@@ -66,4 +82,5 @@ b = tbnn(S, Omega)  # strictly symmetric, traceless, realizable, O(3)-equivarian
 pytest
 python benchmarks/bench_matrix_free.py
 python benchmarks/bench_tbnn_baselines.py
+python benchmarks/bench_quantum.py
 ```
