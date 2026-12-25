@@ -174,7 +174,7 @@ def build_e3nn_baselines():
     class E3NNPolarizabilityNet(nn.Module):
         """Parameter-matched e3nn spherical baseline for alpha_ij & beta_ijk."""
 
-        def __init__(self, num_species=5, emb_dim=16, num_rbf=16, r_max=5.0, mul=4, hidden=32):
+        def __init__(self, num_species=5, emb_dim=16, num_rbf=20, r_max=5.0, mul=4, hidden=32):
             super().__init__()
             self.mul = mul
             self.rbf = GaussianRadialBasis(num_rbf=num_rbf, r_max=r_max)
@@ -224,7 +224,7 @@ def build_e3nn_baselines():
     class E3NNElasticityMPNN(nn.Module):
         """Parameter-matched 2-layer e3nn spherical MPNN for stress & 4th-order stiffness."""
 
-        def __init__(self, num_species=4, emb_dim=16, num_rbf=16, r_max=5.0, mul=4, hidden=32):
+        def __init__(self, num_species=4, emb_dim=16, num_rbf=20, r_max=5.0, mul=4, hidden=32):
             super().__init__()
             self.mul = mul
             self.rbf = GaussianRadialBasis(num_rbf=num_rbf, r_max=r_max)
@@ -388,7 +388,7 @@ def main() -> None:
 
     train_and_evaluate(
         "planar-equivariance CartesianPolarizabilityNet",
-        CartesianPolarizabilityNet(num_species=5, tensor_channels=4, hidden=32),
+        CartesianPolarizabilityNet(num_species=5, tensor_channels=3, hidden=32),
         loader1, p_te, s_te, a_te, b_te, Q, y2_order=3, epochs=30, lr=5e-3, device=device, xm=xm,
     )
     if E3NNPol is not None:
@@ -409,7 +409,7 @@ def main() -> None:
 
     train_and_evaluate(
         "planar-equivariance CartesianElasticityMPNN",
-        CartesianElasticityMPNN(num_species=4, tensor_channels=4, hidden=32),
+        CartesianElasticityMPNN(num_species=4, tensor_channels=3, hidden=32),
         loader2, mp_te, ms_te, st_te, c_te, Q, y2_order=4, epochs=30, lr=5e-3, device=device, xm=xm,
     )
     if E3NNElast is not None:
