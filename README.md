@@ -28,7 +28,8 @@ Also includes a production-oriented **CFD Turbulence Closure (TBNN)** module (`p
 - **`build_uq_sl2_primitives(log_r, gamma)`** — differentiable `cap`, `cup`, `R_check`, `R_check_inv` for real gapped ($|\Delta| \ge 1$), unit-circle critical ($q = e^{i\gamma}, |\Delta| \le 1$), and general complex $q$
 - **`QuantumPlanarLinear` / `QuantumPlanarNet`** — braided-planar `U_q(sl_2)`-equivariant layers and multi-layer residual networks with shared learnable complex `q`
 - **`QuantumPlanarXXZ`** — learns $L$-site Pasquier–Saleur XXZ Hamiltonians and recovers hidden `q` across both critical and gapped phases
-- **`MPSQuantumPlanarVQE`** — brickwork dimer-cup MPS ansatz using Lorentzian-broadened complex `safe_svd` that scales to `L = 50+` sites in $O(L \chi^3)$ time
+- **`MPSQuantumPlanarVQE`** — vectorized brickwork dimer-cup MPS ansatz using batched Lorentzian-broadened complex `safe_svd` and $O(\log_2 L)$ parallel prefix environments for GPU & TPU scaling to `L = 100+` sites
+- **`SymplecticPlanarFlow`** — matrix-free $Sp(2d)$-equivariant Hamiltonian phase-space dynamics preserving exact canonical transformation equivariance under non-orthogonal squeezes
 
 ## Quick Start
 
@@ -53,34 +54,17 @@ Omega = 0.5 * (torch.randn(32, 3, 3) - torch.randn(32, 3, 3).transpose(-2, -1))
 b = tbnn(S, Omega)  # strictly symmetric, traceless, realizable, O(3)-equivariant
 ```
 
-## Benchmarks (Tesla T4 GPU, PyTorch `2.14.1+cu130`)
+## Benchmarks
 
-### Matrix-Free Scaling (`4 -> 2`, `C_in=C_out=2`, fwd+bwd)
+See [BENCHMARKS.md](BENCHMARKS.md) for full Tesla T4 GPU benchmarks, including:
+- Matrix-free `O(n)` scaling across `n = 3..16` and `torch.compile` speedups
+- Native Cartesian $n=3$ elasticity (`4 -> 2`) vs. `e3nn`
+- CFD turbulence closure vs. Ling et al. (2016) TBNN
+- $Sp(6)$ Hamiltonian phase-space flow under non-orthogonal canonical squeezes
+- Noisy, far-from-XXX, and joint $(q, J, h_z)$ quantum-group discovery + vectorized MPS scaling to $L = 100$
 
-| `n` | `B` | Dense ms | Dense MB | Matrix-Free ms | Matrix-Free MB |
-| :---: | :---: | :---: | :---: | :---: | :---: |
-| 3 | 1024 | 1.00 | 17.2 | 1.46 | 19.6 |
-| 4 | 256 | 1.00 | 17.5 | 1.70 | 17.7 |
-| 6 | 64 | 1.01 | 28.1 | 1.48 | **17.4** |
-| 8 | 16 | OOM | 79+ est. | **1.46** | **17.0** |
-| 12 | 8 | OOM | 1,811+ est. | **1.48** | **18.2** |
-| 16 | 4 | OOM | 17,344+ est. | **1.43** | **18.6** |
-
-`torch.compile(InvariantGatedPlanarClosure)` (`realizable=True`, `B=1024`, fwd+bwd): **8.09 ms → 3.03 ms/step** (**2.67×** speedup over eager T4, **9.27×** faster than CPU).
-
-### TBNN vs Baselines (`4096` train / `1024` in-dist / `512` extreme OOD)
-
-| Model | Params | T4 Inference | In-Dist MSE | $O(3)$ Refl Err | Extreme OOD Lumley Violation |
-| :--- | :---: | :---: | :---: | :---: | :---: |
-| Linear Eddy Viscosity | 1 | 0.17 ms | `2.341e-03` | `1.49e-08` | `31.8%` |
-| Unconstrained MLP (`18-64-64-9`) | 5,961 | 0.69 ms | `1.169e-04` | `5.57e-02` | `99.6%` (`[-4.398, 5.885]`) |
-| **`InvariantGatedPlanarClosure`** | **1,968** | **3.21 ms** | **`5.400e-07`** | **`2.16e-07`** | **`0.0%` (`[-0.333, 0.660]`)** |
-
-## Running Tests & Benchmarks
+## Running Tests
 
 ```bash
-pytest
-python benchmarks/bench_matrix_free.py
-python benchmarks/bench_tbnn_baselines.py
-python benchmarks/bench_quantum.py
+pytest -v
 ```
