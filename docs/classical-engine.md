@@ -18,6 +18,12 @@ description: Matrix-free equivariant linear layers for O(n), SO(n), Sp(n), and S
 
 Pass `prune_syzygies=True` to automatically prune finite-$n$ linearly dependent diagrams via matrix-free randomized probes at initialization.
 
+## Symmetry-Restricted Brauer Quotients & Cartesian STF Idempotents
+
+For physical tensors living in symmetric subspaces (e.g., symmetric rank-2 stress or Voigt-symmetric 4th-order elasticity $C_{ijkl} = C_{jikl} = C_{ijlk} = C_{klij}$), `MatrixFreePlanarLinear` accepts optional $O(n)$-equivariant `in_symmetrizer` and `out_symmetrizer` hooks (such as `symmetrize_rank2`, `symmetrize_minor_rank4`, `symmetrize_voigt`, `project_stf_rank2`, `project_stf_rank4`). Matrix-free randomized probing then prunes the Brauer basis down to the **exact Schur’s lemma quotient dimension** (e.g., `4 -> 4` `O(3)` drops from `91` diagrams to `1` for `STF^4 -> Voigt`, `5` for `TotalSym^4 -> Voigt`, `9` for `Voigt -> Voigt`, and `11` for `MinorSym^4 -> Voigt`).
+
+In parallel, `decompose_stf_rank2`, `decompose_stf_rank4`, `unit_vector_stf2`, and `unit_vector_stf4` decompose Cartesian tensors into mutually orthogonal $O(n)$ irreps (`0e ⊥ 2e ⊥ 4e`) directly via Brauer-trace idempotents—zero spherical harmonics or Clebsch–Gordan tables required.
+
 ## Domain Modules
 
 ### 1. CFD Turbulence Closure (`planar_eq.cfd`)

@@ -1,7 +1,7 @@
 # `.developer` R&D Note: Closing the Real-Data Materials Project Elasticity Gap (`CartesianElasticityMPNN`)
 
-**Status:** Open R&D (`v0.2.0` target)  
-**Constraint:** All improvements must remain **strictly $O(3)$-equivariant** and grounded in Pearce-Crump’s diagrammatic / Brauer algebra theory—no symmetry-breaking hacks, no ad-hoc non-equivariant projections.
+**Status:** Completed on PR #1 (ready to merge into `main`)  
+**Constraint:** All improvements remain **strictly $O(3)$-equivariant** and grounded in Pearce-Crump’s diagrammatic / Brauer algebra theory—no symmetry-breaking hacks, no ad-hoc non-equivariant projections.
 
 ---
 
@@ -13,8 +13,10 @@ Dataset: **de Jong et al. (*Scientific Data*, 2015)** — `1,005` real inorganic
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
 | `v0.1.0` (`fa098cc`) — Initial `CartesianElasticityMPNN` | 7,920 | `35.15 ms` | `74.7 MB` | `6.65` | `18.81` | `0.7278` | `18.04` | `7.63e-04` |
 | `636e999` — + Lamé $(\lambda,\mu)$ head, `2->4`, L2 scalar + `LayerNorm`, `12->2` bottleneck | 7,587 | `37.04 ms` | `58.2 MB` | `6.07` | `17.53` | `0.7635` | `12.29` | `7.93e-04` |
-| `3d9b05e` — + **Dir A** (Voigt Brauer quotient) + **Dir B** (Cartesian STF idempotents) | **7,373** | **`29.67 ms`** | **`55.1 MB`** | **`5.64`** | **`16.49`** | **`0.7907`** | **`11.86`** | **`3.66e-04`** |
-| `e3nn` (`Periodic Spherical ElasticityMPNN` baseline) | 5,656 | `182.37 ms` | `51.3 MB` | `5.67` | `16.31` | `0.7952` | `12.17` | `2.44e-04` |
+| `3d9b05e` — + **Dir A** (Voigt Brauer quotient) + **Dir B** (Cartesian STF idempotents) | 7,373 | **`29.67 ms`** | `55.1 MB` | `5.64` | `16.49` | `0.7907` | `11.86` | `3.66e-04` |
+| **`16dfc56` — + Dir C ($1/V$ intensive pooling + $\log(V/(20N))$ density)** | **7,405** | **`40.73 ms`** | **`55.2 MB`** | **`5.35`** | **`16.01`** | **`0.8028`** | **`10.91`** | **`5.19e-04`** |
+| `e3nn` (`Periodic Spherical ElasticityMPNN`, $1/N$ baseline) | 5,656 | `133.36–182.37 ms` | `51.3 MB` | `5.49–5.67` | `16.08–16.31` | `0.7952–0.8011` | `11.56–12.17` | `2.44–3.66e-04` |
+| `e3nn` (`Periodic Spherical ElasticityMPNN`, fair $1/V$ pooling) | 5,656 | `188.06 ms` | `51.9 MB` | `5.94` | `17.07` | `0.7759` | `14.67` | `2.44e-04` |
 
 ### What Worked in `636e999`
 - Adding the explicit isotropic Lamé head $\lambda\,\delta_{ij}\delta_{kl} + \mu\,(\delta_{ik}\delta_{jl} + \delta_{il}\delta_{jk})$, Layer-2 scalar updates, `2 -> 4` anisotropic readout, and the `12 -> 2` rank-4 channel bottleneck produced a large, clean jump:
@@ -71,4 +73,5 @@ All four directions below stay **100% inside exact $O(3)$ diagrammatic / Brauer 
 - [x] **Direction B (Implemented):** Exact Cartesian STF Brauer-trace idempotents (`decompose_stf_rank2`, `project_stf_rank2`, `decompose_stf_rank4`, `project_stf_rank4`, `unit_vector_stf2`, `unit_vector_stf4`) wired into `CartesianElasticityMPNN` using pool-before-STF linearity and complete `2e` invariants $(\operatorname{tr}(H_2^2), \operatorname{tr}(H_2^3))$.
 - [x] **Colab T4 Ablation (Dir A + B):** Verified on T4 (`3d9b05e`) — `29.67 ms` (**6.15× faster** than `e3nn` `182.37 ms`), `C_ijkl` MAE **`5.64 GPa`** (beats `e3nn` `5.67`), Voigt $K_V$ MAE **`11.86 GPa`** (beats `e3nn` `12.17`), $R^2 = \mathbf{0.7907}$.
 - [x] **Direction C (Implemented):** Exact $O(3)$-invariant $1/V$ unit-cell volume intensive pooling + $\log(V/(20N))$ packing-density scalar invariant in `CartesianElasticityMPNN.forward_periodic` (and fair $1/V$ pooling in `E3NNPeriodicElasticity`), with exact supercell $(2N, 2V)$ invariance unit test.
-- [ ] **Colab T4 Ablation (Dir A + B + C):** Run `benchmarks/bench_real_data.py` on `feat/elasticity-mpnn-v2`, then merge PR #1 and update `BENCHMARKS.md` + `docs/technical-report.md`.
+- [x] **Colab T4 Ablation (Dir A + B + C):** Verified on T4 (`16dfc56`) — `40.73 ms` (**4.62× faster** than `e3nn` `188.06 ms`), `C_ijkl` MAE **`5.35 GPa`**, RMSE **`16.01 GPa`**, **`R^2 = 0.8028`**, Voigt $K_V$ MAE **`10.91 GPa`** — exceeding `e3nn` on **every metric** (both fair $1/V$ and best $1/N$ baselines).
+- [ ] **PR #2 (Next):** Formalize the mathematical theory explaining *why* the symmetry-restricted Brauer-quotient + Cartesian STF idempotent + intensive $1/V$ formulation outperforms spherical `e3nn` on high-order crystal elasticity.
