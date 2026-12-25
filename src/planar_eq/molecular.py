@@ -3,9 +3,10 @@
 Implements:
   - `GaussianRadialBasis`: smooth radial basis + cosine cutoff (GPU/TPU vectorized)
   - `CartesianPolarizabilityNet`: predicts molecular polarizability `alpha_ij` (rank-2)
-    and hyperpolarizability `beta_ijk` (rank-3) from 3D atomic clouds + species.
+    and hyperpolarizability `beta_ijk` (rank-3) from variable-size 3D atomic clouds + species.
   - `CartesianElasticityMPNN`: 2-layer Cartesian message-passing network predicting
-    materials stress `sigma_ij` (rank-2) and 4th-order elasticity tensor `C_ijkl` (rank-4).
+    materials stress `sigma_ij` (rank-2) and 4th-order elasticity tensor `C_ijkl` (rank-4),
+    supporting both dense molecular clouds and exact periodic crystal neighbor graphs.
 
 Key GPU/VRAM optimization: per-atom nonlinear invariant gating is applied BEFORE pooling
 over atoms, so high-order `MatrixFreePlanarLinear` readouts (`4->2`, `3->3`, `4->4`) execute
@@ -16,7 +17,7 @@ reduction in activation VRAM and FLOPs with identical equivariant expressivity).
 from __future__ import annotations
 
 import math
-from typing import Tuple
+from typing import Optional, Tuple
 
 import torch
 import torch.nn as nn
@@ -60,9 +61,7 @@ def compute_pairwise_geometry(
 class CartesianPolarizabilityNet(nn.Module):
     """O(3)-equivariant molecular polarizability (`alpha_ij`) & hyperpolarizability (`beta_ijk`) model.
 
-    Combines short-range radial basis functions, species embeddings, smooth cutoffs,
-    per-atom invariant gating, and pooled `MatrixFreePlanarLinear` (`2->2`, `4->2`, `3->3`)
-    readouts without spherical-harmonic transforms.
+    Supports variable-size padded batches via optional `atom_mask: (B, N)` (`1` = real atom, `0` = pad).
     """
 
     def __init__(
@@ -73,12 +72,13 @@ class CartesianPolarizabilityNet(nn.Module):
         r_max: float = 5.0,
         tensor_channels: int = 3,
         hidden: int = 32,
+        predict_beta: bool = True,
     ) -> None:
         super().__init__()
         self.c = tensor_channels
+        self.predict_beta = predict_beta
         self.rbf = GaussianRadialBasis(num_rbf=num_rbf, r_max=r_max)
         self.species_emb = nn.Embedding(num_species, emb_dim)
-        # Direct species-wise isotropic baseline polarizability
         self.species_iso = nn.Embedding(num_species, 1)
 
         in_edge = num_rbf + 2 * emb_dim
@@ -90,7 +90,6 @@ class CartesianPolarizabilityNet(nn.Module):
             nn.Linear(hidden, 4 * tensor_channels),
         )
 
-        # Lightweight per-atom scalar invariants from T1, T2: ||T1||^2, tr(T2), tr(T2^2)
         n_inv = 3 * tensor_channels
         self.gate_mlp = nn.Sequential(
             nn.Linear(n_inv + tensor_channels + emb_dim, hidden),
@@ -98,71 +97,72 @@ class CartesianPolarizabilityNet(nn.Module):
             nn.Linear(hidden, 1 + 2 * tensor_channels + 2 * (tensor_channels * tensor_channels)),
         )
 
-        # Pooled molecule-level equivariant readouts: execute on (B, ...) not (B*N, ...)
         self.alpha_2_to_2 = MatrixFreePlanarLinear(
             2, 2, tensor_channels, 1, dim_n=3, group="O(n)", prune_syzygies=True
         )
         self.alpha_4_to_2 = MatrixFreePlanarLinear(
             4, 2, tensor_channels * tensor_channels, 1, dim_n=3, group="O(n)", prune_syzygies=True
         )
-        self.beta_3_to_3 = MatrixFreePlanarLinear(
-            3, 3, tensor_channels, 1, dim_n=3, group="O(n)", prune_syzygies=True
-        )
-        self.beta_12_to_3 = MatrixFreePlanarLinear(
-            3, 3, tensor_channels * tensor_channels, 1, dim_n=3, group="O(n)", prune_syzygies=True
-        )
+        if predict_beta:
+            self.beta_3_to_3 = MatrixFreePlanarLinear(
+                3, 3, tensor_channels, 1, dim_n=3, group="O(n)", prune_syzygies=True
+            )
+            self.beta_12_to_3 = MatrixFreePlanarLinear(
+                3, 3, tensor_channels * tensor_channels, 1, dim_n=3, group="O(n)", prune_syzygies=True
+            )
 
     def forward(
         self,
         pos: torch.Tensor,
         species: torch.Tensor,
-    ) -> Tuple[torch.Tensor, torch.Tensor]:
-        """Map `(pos: (B, N, 3), species: (B, N))` -> `(alpha: (B, 3, 3), beta: (B, 3, 3, 3))`."""
+        atom_mask: Optional[torch.Tensor] = None,
+    ) -> Tuple[torch.Tensor, torch.Tensor] | torch.Tensor:
+        """Map `(pos: (B, N, 3), species: (B, N), atom_mask)` -> `(alpha, beta)` (or `alpha` if `predict_beta=False`)."""
         B, N, _ = pos.shape
         C = self.c
         CC = C * C
         _, dist, unit = compute_pairwise_geometry(pos)
         rbf, cutoff = self.rbf(dist)
 
-        z = self.species_emb(species)  # (B, N, emb_dim)
+        if atom_mask is not None:
+            m = atom_mask.to(pos.dtype)  # (B, N)
+            pair_mask = m.unsqueeze(2) * m.unsqueeze(1)
+            cutoff = cutoff * pair_mask
+            rbf = rbf * pair_mask.unsqueeze(-1)
+        else:
+            m = torch.ones((B, N), device=pos.device, dtype=pos.dtype)
+
+        z = self.species_emb(species)
         zi = z.unsqueeze(2).expand(B, N, N, -1)
         zj = z.unsqueeze(1).expand(B, N, N, -1)
         w_all = self.edge_mlp(torch.cat([rbf, zi, zj], dim=-1)) * cutoff.unsqueeze(-1)
         w0, w1, w2, w3 = w_all.chunk(4, dim=-1)
 
-        # Vectorized local Cartesian multipole aggregation per atom
-        T0 = w0.sum(dim=2)  # (B, N, C)
-        T1 = torch.einsum("nabc,nabi->naci", w1, unit)  # (B, N, C, 3)
-        T2 = torch.einsum("nabc,nabi,nabj->nacij", w2, unit, unit)  # (B, N, C, 3, 3)
-        T3 = torch.einsum("nabc,nabi,nabj,nabk->nacijk", w3, unit, unit, unit)  # (B, N, C, 3, 3, 3)
+        T0 = w0.sum(dim=2)
+        T1 = torch.einsum("nabc,nabi->naci", w1, unit)
+        T2 = torch.einsum("nabc,nabi,nabj->nacij", w2, unit, unit)
 
-        # Exact O(3) scalar invariants per atom
-        inv_t1 = (T1 * T1).sum(dim=-1)  # (B, N, C)
-        inv_tr = T2.diagonal(dim1=-2, dim2=-1).sum(dim=-1)  # (B, N, C)
-        inv_t2sq = (T2 * T2).sum(dim=(-2, -1))  # (B, N, C)
+        inv_t1 = (T1 * T1).sum(dim=-1)
+        inv_tr = T2.diagonal(dim1=-2, dim2=-1).sum(dim=-1)
+        inv_t2sq = (T2 * T2).sum(dim=(-2, -1))
         invs = torch.cat([inv_t1, inv_tr, inv_t2sq], dim=-1)
         invs = torch.sign(invs) * torch.log1p(invs.abs())
 
-        gates = self.gate_mlp(torch.cat([invs, T0, z], dim=-1))  # (B, N, 1 + 2*C + 2*CC)
+        gates = self.gate_mlp(torch.cat([invs, T0, z], dim=-1))
         idx = 0
-        g_iso = gates[..., idx : idx + 1] + self.species_iso(species)
+        g_iso = (gates[..., idx : idx + 1] + self.species_iso(species)) * m.unsqueeze(-1)
         idx += 1
-        g_a2 = 1.0 + gates[..., idx : idx + C]
+        g_a2 = (1.0 + gates[..., idx : idx + C]) * m.unsqueeze(-1)
         idx += C
-        g_b3 = 1.0 + gates[..., idx : idx + C]
+        g_b3 = (1.0 + gates[..., idx : idx + C]) * m.unsqueeze(-1)
         idx += C
-        g_a4 = gates[..., idx : idx + CC].reshape(B, N, C, C)
+        g_a4 = (gates[..., idx : idx + CC] * m.unsqueeze(-1)).reshape(B, N, C, C)
         idx += CC
-        g_b12 = gates[..., idx : idx + CC].reshape(B, N, C, C)
+        g_b12 = (gates[..., idx : idx + CC] * m.unsqueeze(-1)).reshape(B, N, C, C)
 
-        # Gate per atom and pool over atoms BEFORE matrix-free planar readouts (N-x less VRAM!)
-        T2_pool = torch.einsum("nac,nacij->ncij", g_a2, T2)  # (B, C, 3, 3)
+        T2_pool = torch.einsum("nac,nacij->ncij", g_a2, T2)
         T22_pool = torch.einsum("nacd,nacij,nadkl->ncdijkl", g_a4, T2, T2).reshape(
             B, CC, 3, 3, 3, 3
-        )
-        T3_pool = torch.einsum("nac,nacijk->ncijk", g_b3, T3)  # (B, C, 3, 3, 3)
-        T12_pool = torch.einsum("nacd,naci,nadjk->ncdijk", g_b12, T1, T2).reshape(
-            B, CC, 3, 3, 3
         )
 
         I3 = torch.eye(3, device=pos.device, dtype=pos.dtype).unsqueeze(0)
@@ -172,7 +172,14 @@ class CartesianPolarizabilityNet(nn.Module):
             + self.alpha_4_to_2(T22_pool).squeeze(1)
         )
         alpha = 0.5 * (alpha + alpha.transpose(-2, -1))
+        if not self.predict_beta:
+            return alpha
 
+        T3 = torch.einsum("nabc,nabi,nabj,nabk->nacijk", w3, unit, unit, unit)
+        T3_pool = torch.einsum("nac,nacijk->ncijk", g_b3, T3)
+        T12_pool = torch.einsum("nacd,naci,nadjk->ncdijk", g_b12, T1, T2).reshape(
+            B, CC, 3, 3, 3
+        )
         beta = self.beta_3_to_3(T3_pool).squeeze(1) + self.beta_12_to_3(T12_pool).squeeze(1)
         beta = (
             beta
@@ -188,11 +195,11 @@ class CartesianPolarizabilityNet(nn.Module):
 class CartesianElasticityMPNN(nn.Module):
     """2-layer Cartesian message-passing model predicting stress `sigma_ij` & stiffness `C_ijkl`.
 
-    Combines:
-      - Direct 2-body rank-4 Cauchy-Born bond pooling `sum_{a,b} w_ab u_ab^{⊗4}`
-      - 2-layer equivariant rank-2 message passing (`H2`) + invariant per-atom gating
-      - Pooled molecule/crystal-level `MatrixFreePlanarLinear(2->2, 4->2, 4->4)` readouts
-        so 4th-order activations stay compact (~30-50 MB instead of 600 MB).
+    Supports both:
+      - Dense molecular/cluster mode: `forward(pos, species, atom_mask=None)`
+      - Exact periodic crystal neighbor-graph mode:
+        `forward_periodic(species, atom_mask, rel_pos, nbr_idx, edge_mask)`
+        where `rel_pos: (B, N, K, 3)`, `nbr_idx: (B, N, K)`, `edge_mask: (B, N, K)`.
     """
 
     def __init__(
@@ -209,7 +216,6 @@ class CartesianElasticityMPNN(nn.Module):
         self.rbf = GaussianRadialBasis(num_rbf=num_rbf, r_max=r_max)
         self.species_emb = nn.Embedding(num_species, emb_dim)
 
-        # Layer 1: geometric edge -> initial scalar, rank-2, and direct rank-4 bond weights
         self.mp1_edge = nn.Sequential(
             nn.Linear(num_rbf + 2 * emb_dim, hidden),
             nn.SiLU(),
@@ -219,7 +225,6 @@ class CartesianElasticityMPNN(nn.Module):
             2, 2, tensor_channels, tensor_channels, dim_n=3, group="O(n)", prune_syzygies=True
         )
 
-        # Layer 2: scalar + rank-2 invariant contraction -> updated rank-2 node tensors
         self.mp2_edge = nn.Sequential(
             nn.Linear(num_rbf + 2 * emb_dim + tensor_channels, hidden),
             nn.SiLU(),
@@ -229,14 +234,12 @@ class CartesianElasticityMPNN(nn.Module):
             2, 2, tensor_channels, tensor_channels, dim_n=3, group="O(n)", prune_syzygies=True
         )
 
-        # Per-atom invariant gating before pooling
         self.gate_mlp = nn.Sequential(
             nn.Linear(emb_dim + 2 * tensor_channels, hidden),
             nn.SiLU(),
             nn.Linear(hidden, 1 + tensor_channels + tensor_channels * tensor_channels),
         )
 
-        # Pooled crystal-level readouts (execute on (B, ...) not (B*N, ...)!)
         in_4 = tensor_channels + tensor_channels * tensor_channels
         self.readout_stress_2 = MatrixFreePlanarLinear(
             2, 2, tensor_channels, 1, dim_n=3, group="O(n)", prune_syzygies=True
@@ -248,48 +251,69 @@ class CartesianElasticityMPNN(nn.Module):
             4, 4, in_4, 1, dim_n=3, group="O(n)", prune_syzygies=True
         )
 
-    def forward(
+    def _run_graph(
         self,
-        pos: torch.Tensor,
         species: torch.Tensor,
+        atom_mask: torch.Tensor,
+        dist: torch.Tensor,
+        unit: torch.Tensor,
+        nbr_idx: Optional[torch.Tensor],
+        edge_mask: torch.Tensor,
     ) -> Tuple[torch.Tensor, torch.Tensor]:
-        """Map `(pos: (B, N, 3), species: (B, N))` -> `(stress: (B, 3, 3), C_ijkl: (B, 3, 3, 3, 3))`."""
-        B, N, _ = pos.shape
+        B, N = species.shape
+        K = dist.shape[2]
         C = self.c
         CC = C * C
-        _, dist, unit = compute_pairwise_geometry(pos)
-        rbf, cutoff = self.rbf(dist)
+        m = atom_mask.to(dist.dtype)  # (B, N)
+        n_valid = m.sum(dim=1).clamp(min=1.0)  # (B,)
+
+        rbf, cutoff = self.rbf(dist)  # (B, N, K, num_rbf), (B, N, K)
+        cutoff = cutoff * edge_mask
+        rbf = rbf * edge_mask.unsqueeze(-1)
 
         h = self.species_emb(species)  # (B, N, emb_dim)
-        hi = h.unsqueeze(2).expand(B, N, N, -1)
-        hj = h.unsqueeze(1).expand(B, N, N, -1)
+        hi = h.unsqueeze(2).expand(B, N, K, -1)
+        if nbr_idx is None:
+            hj = h.unsqueeze(1).expand(B, N, K, -1)
+        else:
+            batch_ar = torch.arange(B, device=species.device)[:, None, None]
+            hj = h[batch_ar, nbr_idx]  # (B, N, K, emb_dim)
 
-        # Message-passing layer 1 + direct 2-body rank-4 bond pool (pooled directly over a,b!)
+        # Layer 1
         m1 = self.mp1_edge(torch.cat([rbf, hi, hj], dim=-1)) * cutoff.unsqueeze(-1)
         dh1 = m1[..., : -2 * C]
         w_t2_1 = m1[..., -2 * C : -C]
         w_t4_1 = m1[..., -C:]
 
-        h = h + dh1.sum(dim=2)
-        H2 = torch.einsum("nabc,nabi,nabj->nacij", w_t2_1, unit, unit)
-        H2 = self.mp1_node_t2(H2.reshape(B * N, C, 3, 3)).reshape(B, N, C, 3, 3)
+        h = (h + dh1.sum(dim=2)) * m.unsqueeze(-1)
+        H2 = torch.einsum("nakc,naki,nakj->nacij", w_t2_1, unit, unit)
+        H2 = self.mp1_node_t2(H2.reshape(B * N, C, 3, 3)).reshape(B, N, C, 3, 3) * m[:, :, None, None, None]
 
-        # Direct 2-body rank-4 Cauchy-Born bond tensor pooled over unit cell: (B, C, 3, 3, 3, 3)
         B4_pool = (
-            torch.einsum("nabc,nabi,nabj,nabk,nabl->ncijkl", w_t4_1, unit, unit, unit, unit) / N
+            torch.einsum("nakc,naki,nakj,nakp,nakq->ncijpq", w_t4_1, unit, unit, unit, unit)
+            / n_valid[:, None, None, None, None, None]
         )
 
-        # Message-passing layer 2 (couples neighbor rank-2 tensor via invariant u^T H2_j u)
-        u_H2_u = torch.einsum("nabi,nbcij,nabj->nabc", unit, H2, unit)
-        hi2 = h.unsqueeze(2).expand(B, N, N, -1)
-        hj2 = h.unsqueeze(1).expand(B, N, N, -1)
+        # Layer 2
+        if nbr_idx is None:
+            H2_nbr = H2.unsqueeze(1).expand(B, N, K, C, 3, 3)
+            hj2 = h.unsqueeze(1).expand(B, N, K, -1)
+        else:
+            batch_ar = torch.arange(B, device=species.device)[:, None, None]
+            H2_nbr = H2[batch_ar, nbr_idx]  # (B, N, K, C, 3, 3)
+            hj2 = h[batch_ar, nbr_idx]
+
+        u_H2_u = torch.einsum("naki,nakcij,nakj->nakc", unit, H2_nbr, unit)
+        hi2 = h.unsqueeze(2).expand(B, N, K, -1)
         m2 = self.mp2_edge(torch.cat([rbf, hi2, hj2, u_H2_u], dim=-1)) * cutoff.unsqueeze(-1)
         w_geo, w_msg = m2.chunk(2, dim=-1)
 
-        H2_upd = torch.einsum("nabc,nabi,nabj->nacij", w_geo, unit, unit) + torch.einsum(
-            "nabc,nbcij->nacij", w_msg, H2
+        H2_upd = torch.einsum("nakc,naki,nakj->nacij", w_geo, unit, unit) + torch.einsum(
+            "nakc,nakcij->nacij", w_msg, H2_nbr
         )
-        H2 = H2 + self.mp2_node_t2(H2_upd.reshape(B * N, C, 3, 3)).reshape(B, N, C, 3, 3)
+        H2 = (
+            H2 + self.mp2_node_t2(H2_upd.reshape(B * N, C, 3, 3)).reshape(B, N, C, 3, 3)
+        ) * m[:, :, None, None, None]
 
         # Per-atom invariant gating before pooling
         inv_tr = H2.diagonal(dim1=-2, dim2=-1).sum(dim=-1)
@@ -298,20 +322,20 @@ class CartesianElasticityMPNN(nn.Module):
         invs = torch.sign(invs) * torch.log1p(invs.abs())
 
         gates = self.gate_mlp(torch.cat([h, invs], dim=-1))
-        g_iso = gates[..., :1]
-        g_h2 = 1.0 + gates[..., 1 : 1 + C]
-        g_h4 = (1.0 + gates[..., 1 + C :]).reshape(B, N, C, C)
+        g_iso = gates[..., :1] * m.unsqueeze(-1)
+        g_h2 = (1.0 + gates[..., 1 : 1 + C]) * m.unsqueeze(-1)
+        g_h4 = ((1.0 + gates[..., 1 + C :]) * m.unsqueeze(-1)).reshape(B, N, C, C)
 
-        # Pool rank-2 and many-body rank-4 tensors over unit cell BEFORE 4->4 readout!
-        H2_pool = torch.einsum("nac,nacij->ncij", g_h2, H2) / N  # (B, C, 3, 3)
+        H2_pool = torch.einsum("nac,nacij->ncij", g_h2, H2) / n_valid[:, None, None, None]
         H4_mb_pool = (
-            torch.einsum("nacd,nacij,nadkl->ncdijkl", g_h4, H2, H2).reshape(B, CC, 3, 3, 3, 3) / N
+            torch.einsum("nacd,nacij,nadpq->ncdijpq", g_h4, H2, H2).reshape(B, CC, 3, 3, 3, 3)
+            / n_valid[:, None, None, None, None, None]
         )
-        H4_all = torch.cat([B4_pool, H4_mb_pool], dim=1)  # (B, C + C^2, 3, 3, 3, 3)
+        H4_all = torch.cat([B4_pool, H4_mb_pool], dim=1)
 
-        I3 = torch.eye(3, device=pos.device, dtype=pos.dtype).unsqueeze(0)
+        I3 = torch.eye(3, device=dist.device, dtype=dist.dtype).unsqueeze(0)
         stress = (
-            g_iso.mean(dim=1).unsqueeze(-1) * I3
+            (g_iso.sum(dim=1) / n_valid.unsqueeze(-1)).unsqueeze(-1) * I3
             + self.readout_stress_2(H2_pool).squeeze(1)
             + self.readout_stress_4(H4_all).squeeze(1)
         )
@@ -322,3 +346,30 @@ class CartesianElasticityMPNN(nn.Module):
         stiff = 0.5 * (stiff + stiff.permute(0, 1, 2, 4, 3))
         stiff = 0.5 * (stiff + stiff.permute(0, 3, 4, 1, 2))
         return stress, stiff
+
+    def forward(
+        self,
+        pos: torch.Tensor,
+        species: torch.Tensor,
+        atom_mask: Optional[torch.Tensor] = None,
+    ) -> Tuple[torch.Tensor, torch.Tensor]:
+        B, N, _ = pos.shape
+        _, dist, unit = compute_pairwise_geometry(pos)
+        if atom_mask is None:
+            atom_mask = torch.ones((B, N), device=pos.device, dtype=pos.dtype)
+        m = atom_mask.to(pos.dtype)
+        edge_mask = m.unsqueeze(2) * m.unsqueeze(1)
+        return self._run_graph(species, m, dist, unit, nbr_idx=None, edge_mask=edge_mask)
+
+    def forward_periodic(
+        self,
+        species: torch.Tensor,
+        atom_mask: torch.Tensor,
+        rel_pos: torch.Tensor,
+        nbr_idx: torch.Tensor,
+        edge_mask: torch.Tensor,
+    ) -> Tuple[torch.Tensor, torch.Tensor]:
+        """Exact periodic crystal forward pass on precomputed `(B, N, K, 3)` neighbor displacements."""
+        dist = torch.linalg.norm(rel_pos, dim=-1)
+        unit = rel_pos / dist.unsqueeze(-1).clamp(min=1e-6)
+        return self._run_graph(species, atom_mask, dist, unit, nbr_idx=nbr_idx, edge_mask=edge_mask)
