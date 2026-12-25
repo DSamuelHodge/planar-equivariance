@@ -269,9 +269,9 @@ class CartesianElasticityMPNN(nn.Module):
             out_symmetrizer=project_stf_rank2,
         )
 
-        # Per-atom invariant MLP using tr(H2^2) and tr(H2^3) (complete O(3) invariants of 2e STF)
+        # Per-atom invariant MLP using tr(H2^2), tr(H2^3), and log atomic packing volume log(V/(20*N))
         self.gate_mlp = nn.Sequential(
-            nn.Linear(emb_dim + 2 * tensor_channels, hidden),
+            nn.Linear(emb_dim + 2 * tensor_channels + 1, hidden),
             nn.SiLU(),
             nn.Linear(hidden, 3 + tensor_channels + tensor_channels * tensor_channels),
         )
@@ -350,6 +350,7 @@ class CartesianElasticityMPNN(nn.Module):
         unit: torch.Tensor,
         nbr_idx: Optional[torch.Tensor],
         edge_mask: torch.Tensor,
+        cell_volume: Optional[torch.Tensor] = None,
     ) -> Tuple[torch.Tensor, torch.Tensor]:
         B, N = species.shape
         K = dist.shape[2]
@@ -357,6 +358,14 @@ class CartesianElasticityMPNN(nn.Module):
         CC = C * C
         m = atom_mask.to(dist.dtype)  # (B, N)
         n_valid = m.sum(dim=1).clamp(min=1.0)  # (B,)
+        # Intensive continuum scaling: stress & stiffness scale as 1/V (normalized by 20 A^3/atom)
+        if cell_volume is not None:
+            v_norm = (cell_volume.to(dist.dtype) / 20.0).clamp(min=1e-3)  # (B,)
+            pool_denom = v_norm
+            log_v_atom = torch.log((v_norm / n_valid).clamp(min=1e-3))  # (B,)
+        else:
+            pool_denom = n_valid
+            log_v_atom = torch.zeros_like(n_valid)
 
         rbf, cutoff = self.rbf(dist)  # (B, N, K, num_rbf), (B, N, K)
         cutoff = cutoff * edge_mask
@@ -388,7 +397,7 @@ class CartesianElasticityMPNN(nn.Module):
         # Pool-before-STF: linearity of project_stf_rank4 avoids (B, N, K, 3, 3, 3, 3) allocation
         B4_raw = (
             torch.einsum("nakc,naki,nakj,nakp,nakq->ncijpq", w_t4_1, unit, unit, unit, unit)
-            / n_valid[:, None, None, None, None, None]
+            / pool_denom[:, None, None, None, None, None]
         )
         B4_stf = project_stf_rank4(B4_raw, eye=I3)
 
@@ -416,28 +425,29 @@ class CartesianElasticityMPNN(nn.Module):
             H2 + self.mp2_node_t2(H2_upd.reshape(B * N, C, 3, 3)).reshape(B, N, C, 3, 3)
         ) * m[:, :, None, None, None]
 
-        # Complete O(3) polynomial invariants of 2e STF matrix H2: tr(H2^2) and tr(H2^3)
+        # Complete O(3) polynomial invariants of 2e STF matrix H2: tr(H2^2), tr(H2^3) + log(V/(20*N))
         inv2 = (H2 * H2).sum(dim=(-2, -1))
         inv3 = torch.einsum("...ij,...jk,...ki->...", H2, H2, H2)
         invs = torch.cat([inv2, inv3], dim=-1)
         invs = torch.sign(invs) * torch.log1p(invs.abs())
+        v_feat = log_v_atom.view(B, 1, 1).expand(B, N, 1)
 
-        gates = self.gate_mlp(torch.cat([h, invs], dim=-1))
+        gates = self.gate_mlp(torch.cat([h, invs, v_feat], dim=-1))
         g_iso = gates[..., 0:1] * m.unsqueeze(-1)
         lam_atom = gates[..., 1:2] * m.unsqueeze(-1)
         mu_atom = gates[..., 2:3] * m.unsqueeze(-1)
         g_h2 = (1.0 + gates[..., 3 : 3 + C]) * m.unsqueeze(-1)
         g_h4 = ((1.0 + gates[..., 3 + C :]) * m.unsqueeze(-1)).reshape(B, N, C, C)
 
-        H2_pool = torch.einsum("nac,nacij->ncij", g_h2, H2) / n_valid[:, None, None, None]
+        H2_pool = torch.einsum("nac,nacij->ncij", g_h2, H2) / pool_denom[:, None, None, None]
         H4_mb_pool = (
             torch.einsum("nacd,nacij,nadpq->ncdijpq", g_h4, H2, H2).reshape(B, CC, 3, 3, 3, 3)
-            / n_valid[:, None, None, None, None, None]
+            / pool_denom[:, None, None, None, None, None]
         )
         H4_mb_compact = torch.einsum("oc,bcijkl->boijkl", self.rank4_mb_mix, H4_mb_pool)
 
         stress = (
-            (g_iso.sum(dim=1) / n_valid.unsqueeze(-1)).unsqueeze(-1) * I3.unsqueeze(0)
+            (g_iso.sum(dim=1) / pool_denom.unsqueeze(-1)).unsqueeze(-1) * I3.unsqueeze(0)
             + self.readout_stress_2(H2_pool).squeeze(1)
             + self.readout_stress_4(H4_mb_compact).squeeze(1)
         )
@@ -448,8 +458,8 @@ class CartesianElasticityMPNN(nn.Module):
         #   2e: readout_stiff_2(H2_pool)          (2 exact Voigt diagrams)
         #   4e: readout_stiff_4_bond(B4_stf)      (1 exact Voigt diagram)
         #   many-body (0e+2e+4e): readout_stiff_4_mb(H4_mb_compact) (11 exact Voigt diagrams)
-        lam = (lam_atom.sum(dim=1) / n_valid.unsqueeze(-1)).view(B, 1, 1, 1, 1)
-        mu = (mu_atom.sum(dim=1) / n_valid.unsqueeze(-1)).view(B, 1, 1, 1, 1)
+        lam = (lam_atom.sum(dim=1) / pool_denom.unsqueeze(-1)).view(B, 1, 1, 1, 1)
+        mu = (mu_atom.sum(dim=1) / pool_denom.unsqueeze(-1)).view(B, 1, 1, 1, 1)
         iso_bulk = torch.einsum("ij,kl->ijkl", I3, I3).unsqueeze(0)
         iso_shear = (
             torch.einsum("ik,jl->ijkl", I3, I3) + torch.einsum("il,jk->ijkl", I3, I3)
@@ -486,8 +496,16 @@ class CartesianElasticityMPNN(nn.Module):
         rel_pos: torch.Tensor,
         nbr_idx: torch.Tensor,
         edge_mask: torch.Tensor,
+        cell_volume: Optional[torch.Tensor] = None,
     ) -> Tuple[torch.Tensor, torch.Tensor]:
-        """Exact periodic crystal forward pass on precomputed `(B, N, K, 3)` neighbor displacements."""
+        """Exact periodic crystal forward pass on precomputed `(B, N, K, 3)` neighbor displacements.
+
+        Args:
+            cell_volume: Optional `(B,)` exact O(3)-invariant unit-cell volume `|det(lattice)|` (A^3)
+                         for continuum-exact `1/V` intensive stress/stiffness pooling.
+        """
         dist = torch.linalg.norm(rel_pos, dim=-1)
         unit = rel_pos / dist.unsqueeze(-1).clamp(min=1e-6)
-        return self._run_graph(species, atom_mask, dist, unit, nbr_idx=nbr_idx, edge_mask=edge_mask)
+        return self._run_graph(
+            species, atom_mask, dist, unit, nbr_idx=nbr_idx, edge_mask=edge_mask, cell_volume=cell_volume
+        )

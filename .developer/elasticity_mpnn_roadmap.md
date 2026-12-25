@@ -12,8 +12,9 @@ Dataset: **de Jong et al. (*Scientific Data*, 2015)** — `1,005` real inorganic
 | Iteration / Model | Params | Fwd+Bwd (T4) | Peak VRAM | $C_{ijkl}$ MAE (GPa) | $C_{ijkl}$ RMSE (GPa) | $R^2$ | Voigt $K_V$ MAE (GPa) | $O(3)$ Err |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
 | `v0.1.0` (`fa098cc`) — Initial `CartesianElasticityMPNN` | 7,920 | `35.15 ms` | `74.7 MB` | `6.65` | `18.81` | `0.7278` | `18.04` | `7.63e-04` |
-| `636e999` — + Lamé $(\lambda,\mu)$ head, `2->4`, L2 scalar + `LayerNorm`, `12->2` bottleneck | 7,587 | `37.04 ms` | `58.2 MB` | **`6.07`** | **`17.53`** | **`0.7635`** | **`12.29`** | `7.93e-04` |
-| `e3nn` (`Periodic Spherical ElasticityMPNN` baseline) | 5,656 | `133.36 ms` | `51.3 MB` | `5.49` | `16.08` | `0.8011` | `11.56` | `3.66e-04` |
+| `636e999` — + Lamé $(\lambda,\mu)$ head, `2->4`, L2 scalar + `LayerNorm`, `12->2` bottleneck | 7,587 | `37.04 ms` | `58.2 MB` | `6.07` | `17.53` | `0.7635` | `12.29` | `7.93e-04` |
+| `3d9b05e` — + **Dir A** (Voigt Brauer quotient) + **Dir B** (Cartesian STF idempotents) | **7,373** | **`29.67 ms`** | **`55.1 MB`** | **`5.64`** | **`16.49`** | **`0.7907`** | **`11.86`** | **`3.66e-04`** |
+| `e3nn` (`Periodic Spherical ElasticityMPNN` baseline) | 5,656 | `182.37 ms` | `51.3 MB` | `5.67` | `16.31` | `0.7952` | `12.17` | `2.44e-04` |
 
 ### What Worked in `636e999`
 - Adding the explicit isotropic Lamé head $\lambda\,\delta_{ij}\delta_{kl} + \mu\,(\delta_{ik}\delta_{jl} + \delta_{il}\delta_{jk})$, Layer-2 scalar updates, `2 -> 4` anisotropic readout, and the `12 -> 2` rank-4 channel bottleneck produced a large, clean jump:
@@ -68,5 +69,6 @@ All four directions below stay **100% inside exact $O(3)$ diagrammatic / Brauer 
 
 - [x] **Direction A (Implemented):** Symmetry-restricted Brauer-quotient pruning (`in_symmetrizer` / `out_symmetrizer` in `prune_dependent_basis` & `MatrixFreePlanarLinear`, plus exact $O(n)$-equivariant `symmetrize_rank2`, `symmetrize_minor_rank4`, `symmetrize_voigt`, `symmetrize_total_rank4` in `ops.py`). Verified exact Schur's lemma dimensions (`2->2 STF: 1`, `2->4 Voigt: 2`, `4->4 STF->Voigt: 1`, `4->4 TotalSym->Voigt: 5`, `4->4 Voigt->Voigt: 9`, `4->4 MinorSym->Voigt: 11`).
 - [x] **Direction B (Implemented):** Exact Cartesian STF Brauer-trace idempotents (`decompose_stf_rank2`, `project_stf_rank2`, `decompose_stf_rank4`, `project_stf_rank4`, `unit_vector_stf2`, `unit_vector_stf4`) wired into `CartesianElasticityMPNN` using pool-before-STF linearity and complete `2e` invariants $(\operatorname{tr}(H_2^2), \operatorname{tr}(H_2^3))$.
-- [ ] **Colab T4 Ablation:** Run `benchmarks/bench_real_data.py` on `feat/elasticity-mpnn-v2` to measure Direction A + B impact vs. `636e999` (`R^2 = 0.7635`) and `e3nn` (`R^2 = 0.8011`).
-- [ ] **Direction C / D (Next if needed):** Exact $1/V$ unit-cell volume intensive pooling and physicochemical scalar priors for rare elements.
+- [x] **Colab T4 Ablation (Dir A + B):** Verified on T4 (`3d9b05e`) — `29.67 ms` (**6.15× faster** than `e3nn` `182.37 ms`), `C_ijkl` MAE **`5.64 GPa`** (beats `e3nn` `5.67`), Voigt $K_V$ MAE **`11.86 GPa`** (beats `e3nn` `12.17`), $R^2 = \mathbf{0.7907}$.
+- [x] **Direction C (Implemented):** Exact $O(3)$-invariant $1/V$ unit-cell volume intensive pooling + $\log(V/(20N))$ packing-density scalar invariant in `CartesianElasticityMPNN.forward_periodic` (and fair $1/V$ pooling in `E3NNPeriodicElasticity`), with exact supercell $(2N, 2V)$ invariance unit test.
+- [ ] **Colab T4 Ablation (Dir A + B + C):** Run `benchmarks/bench_real_data.py` on `feat/elasticity-mpnn-v2`, then merge PR #1 and update `BENCHMARKS.md` + `docs/technical-report.md`.
