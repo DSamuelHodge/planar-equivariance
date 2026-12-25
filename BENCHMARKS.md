@@ -123,6 +123,26 @@ Zero Python loops over $L$ (batched brickwork `safe_svd` + $O(\log_2 L)$ log-sca
 
 ---
 
+## 6. Molecular & Materials Tensor Properties vs. `e3nn`
+
+`python benchmarks/bench_molecular_tensors.py` — both models share the exact same quadratic Gaussian RBF (`num_rbf=20`, $r \in [0.2, 5.0]$), smooth cosine cutoff, and species embedding frontend.
+
+### Experiment 1 — Molecular Polarizability ($\alpha_{ij}$, rank-2) & Hyperpolarizability ($\beta_{ijk}$, rank-3)
+
+| Model | Params | Fwd+Bwd (T4) | Peak VRAM | $\alpha_{ij}$ MSE ($R^2$) | $\beta_{ijk}$ MSE ($R^2$) | $O(3)$ Refl Err |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| **`planar-equivariance` (`CartesianPolarizabilityNet`)** | 5,310 | **`17.87 ms` (6.4×)** | **`24.9 MB`** | **`2.162` (`0.9778`)** | **`6.371e-02` (`0.9271`)** | `9.16e-05` / `2.00e-05` |
+| `e3nn` (`Spherical PolarizabilityNet`) | 3,792 | `114.48 ms` | `28.4 MB` | `5.139` (`0.9472`) | `1.232e-01` (`0.8590`) | `9.16e-05` / `2.19e-05` |
+
+### Experiment 2 — Materials Stress ($\sigma_{ij}$, rank-2) & 4th-Order Elasticity ($C_{ijkl}$, rank-4) MPNN
+
+| Model | Params | Fwd+Bwd (T4) | Peak VRAM | $\sigma_{ij}$ MSE ($R^2$) | $C_{ijkl}$ MSE ($R^2$) | $O(3)$ Refl Err |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| **`planar-equivariance` (`CartesianElasticityMPNN`)** | 6,976 | **`49.60 ms` (3.1×)** | `70.9 MB` | **`1.595e-04` (`0.9933`)** | **`1.051e-04` (`0.9732`)** | `1.07e-06` / `1.31e-06` |
+| `e3nn` (`Spherical ElasticityMPNN`) | 4,588 | `155.11 ms` | **`28.0 MB`** | `1.800e-04` (`0.9925`) | `1.612e-04` (`0.9589`) | `4.77e-07` / `5.96e-07` |
+
+---
+
 ## Reproducing
 
 ```bash
@@ -132,4 +152,5 @@ python benchmarks/bench_continuum.py
 python benchmarks/bench_tbnn_baselines.py
 python benchmarks/bench_symplectic.py
 python benchmarks/bench_q_discovery.py
+python benchmarks/bench_molecular_tensors.py
 ```
