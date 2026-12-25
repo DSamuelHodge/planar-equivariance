@@ -1,0 +1,83 @@
+"""Tests for O(3)-equivariant molecular polarizability and materials elasticity MPNNs."""
+
+import torch
+
+from planar_eq.molecular import CartesianElasticityMPNN, CartesianPolarizabilityNet
+
+
+def _random_o3_reflection(seed: int = 0) -> torch.Tensor:
+    gen = torch.Generator().manual_seed(seed)
+    Q, _ = torch.linalg.qr(torch.randn(3, 3, generator=gen, dtype=torch.float64))
+    if torch.det(Q) > 0:
+        Q[:, 0] *= -1
+    return Q
+
+
+def test_cartesian_polarizability_o3_equivariance_and_permutation_invariance():
+    torch.manual_seed(0)
+    model = CartesianPolarizabilityNet(num_species=4, tensor_channels=3).double()
+    pos = torch.randn(4, 7, 3, dtype=torch.float64) * 1.5
+    species = torch.randint(0, 4, (4, 7))
+    Q = _random_o3_reflection(seed=11)
+
+    with torch.no_grad():
+        alpha, beta = model(pos, species)
+        # O(3) reflection equivariance (det = -1)
+        pos_rot = torch.einsum("ij,bnj->bni", Q, pos)
+        alpha_r, beta_r = model(pos_rot, species)
+
+        alpha_expected = torch.einsum("ia,jb,nab->nij", Q, Q, alpha)
+        beta_expected = torch.einsum("ia,jb,kc,nabc->nijk", Q, Q, Q, beta)
+        assert torch.allclose(alpha_r, alpha_expected, atol=1e-11)
+        assert torch.allclose(beta_r, beta_expected, atol=1e-11)
+
+        # Symmetry checks
+        assert torch.allclose(alpha, alpha.transpose(-2, -1), atol=1e-12)
+        assert torch.allclose(beta, beta.permute(0, 2, 1, 3), atol=1e-12)
+        assert torch.allclose(beta, beta.permute(0, 1, 3, 2), atol=1e-12)
+
+        # Atom permutation invariance
+        perm = torch.randperm(7)
+        alpha_p, beta_p = model(pos[:, perm], species[:, perm])
+        assert torch.allclose(alpha_p, alpha, atol=1e-11)
+        assert torch.allclose(beta_p, beta, atol=1e-11)
+
+
+def test_cartesian_elasticity_mpnn_o3_equivariance_and_voigt_symmetry():
+    torch.manual_seed(1)
+    model = CartesianElasticityMPNN(num_species=3, tensor_channels=2).double()
+    pos = torch.randn(3, 8, 3, dtype=torch.float64) * 1.6
+    species = torch.randint(0, 3, (3, 8))
+    Q = _random_o3_reflection(seed=22)
+
+    with torch.no_grad():
+        stress, stiff = model(pos, species)
+        pos_rot = torch.einsum("ij,bnj->bni", Q, pos)
+        stress_r, stiff_r = model(pos_rot, species)
+
+        stress_exp = torch.einsum("ia,jb,nab->nij", Q, Q, stress)
+        stiff_exp = torch.einsum("ia,jb,kc,ld,nabcd->nijkl", Q, Q, Q, Q, stiff)
+        assert torch.allclose(stress_r, stress_exp, atol=1e-11)
+        assert torch.allclose(stiff_r, stiff_exp, atol=1e-11)
+
+        # Voigt minor & major symmetries
+        assert torch.allclose(stiff, stiff.permute(0, 2, 1, 3, 4), atol=1e-12)
+        assert torch.allclose(stiff, stiff.permute(0, 1, 2, 4, 3), atol=1e-12)
+        assert torch.allclose(stiff, stiff.permute(0, 3, 4, 1, 2), atol=1e-12)
+
+
+def test_molecular_models_autograd():
+    torch.manual_seed(2)
+    pos = (torch.randn(2, 6, 3) * 1.5).requires_grad_(True)
+    species = torch.randint(0, 3, (2, 6))
+
+    m1 = CartesianPolarizabilityNet(num_species=3, tensor_channels=2)
+    a, b = m1(pos, species)
+    (a.pow(2).mean() + b.pow(2).mean()).backward()
+    assert pos.grad is not None and torch.isfinite(pos.grad).all()
+
+    pos2 = (torch.randn(2, 6, 3) * 1.5).requires_grad_(True)
+    m2 = CartesianElasticityMPNN(num_species=3, tensor_channels=2)
+    s, c = m2(pos2, species)
+    (s.pow(2).mean() + c.pow(2).mean()).backward()
+    assert pos2.grad is not None and torch.isfinite(pos2.grad).all()

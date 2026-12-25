@@ -9,10 +9,13 @@ from planar_eq.diagrams import (
     prune_dependent_basis,
 )
 from planar_eq.layers import MatrixFreePlanarLinear, PlanarQuadraticBlock
+from planar_eq.molecular import CartesianElasticityMPNN, CartesianPolarizabilityNet
 from planar_eq.ops import apply_factorization, symplectic_form
 from planar_eq.symplectic import SymplecticPlanarFlow
 
 __all__ = [
+    "CartesianElasticityMPNN",
+    "CartesianPolarizabilityNet",
     "Factorization",
     "MatrixFreePlanarLinear",
     "PlanarDiagram",
