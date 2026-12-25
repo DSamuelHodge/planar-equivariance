@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from functools import lru_cache
-from typing import Iterable, List, Literal, Optional, Sequence, Tuple
+from typing import Callable, Iterable, List, Literal, Optional, Sequence, Tuple
 
 GroupName = Literal["O(n)", "SO(n)", "Sp(n)", "S_n"]
 
@@ -316,37 +316,46 @@ def prune_dependent_basis(
     num_probes: Optional[int] = None,
     tol: float = 1e-6,
     seed: int = 0,
+    in_symmetrizer: Optional[Callable] = None,
+    out_symmetrizer: Optional[Callable] = None,
 ) -> List[Factorization]:
     """Prune finite-n linearly dependent (syzygy) diagrams using randomized probes.
 
     When n is small relative to the tensor order (e.g., SO(3) or O(3) on order 4 -> 2),
-    the full diagrammatic basis can be overcomplete. Rather than materializing the dense
-    (n^l, n^k) operator matrices (which explodes for large n), this evaluates each
-    diagram on a small batch of random probe tensors using the matrix-free kernel and
-    keeps a maximal linearly independent subset via pivoted QR / Gram-Schmidt.
+    or when inputs/outputs are restricted to a symmetric subspace (e.g., symmetric rank-2
+    or Voigt-symmetric rank-4 elasticity tensors via `in_symmetrizer` / `out_symmetrizer`),
+    the full diagrammatic basis can be heavily overcomplete. Rather than materializing the
+    dense `(n^l, n^k)` operator matrices, this evaluates each diagram
+    `out_symmetrizer(D_pi(in_symmetrizer(probes)))` using the matrix-free kernel and keeps
+    a maximal linearly independent subset via modified Gram-Schmidt with re-orthogonalization.
     """
     import torch
 
     from planar_eq.ops import apply_factorization
 
-    if len(basis) <= 1:
+    if len(basis) <= 1 and in_symmetrizer is None and out_symmetrizer is None:
         return list(basis)
 
     g = normalize_group(group)
-    # Estimate enough probe entries to avoid false rank deficiency
-    min_elems = max(len(basis) * 4, 64)
+    # Estimate enough probe entries to avoid false rank deficiency even in symmetry subspaces
+    has_sym = (in_symmetrizer is not None) or (out_symmetrizer is not None)
+    min_elems = max(len(basis) * (8 if has_sym else 4), 128 if has_sym else 64)
     out_elems = max(dim_n ** out_order, 1)
     if num_probes is None:
-        num_probes = max(4, min(64, (min_elems + out_elems - 1) // out_elems))
+        num_probes = max(8 if has_sym else 4, min(128, (min_elems + out_elems - 1) // out_elems))
 
     gen = torch.Generator().manual_seed(seed)
     probe_shape = (num_probes, 1) + (dim_n,) * in_order
     probes = torch.randn(probe_shape, generator=gen, dtype=torch.float64)
+    if in_symmetrizer is not None:
+        probes = in_symmetrizer(probes)
 
     cols = []
     with torch.no_grad():
         for fac in basis:
             y = apply_factorization(fac, probes, dim_n=dim_n, group=g)
+            if out_symmetrizer is not None:
+                y = out_symmetrizer(y)
             cols.append(y.reshape(-1))
 
     M = torch.stack(cols, dim=1)  # (num_probes * n^l, num_diagrams)

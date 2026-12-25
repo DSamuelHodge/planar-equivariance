@@ -231,6 +231,9 @@ def load_mp_elasticity(max_nsites: int = 20, r_max: float = 5.0, k_max: int = 32
             continue
         struct = row[i_struct]
         lattice = np.array(struct["lattice"]["matrix"], dtype=np.float32)
+        vol = float(abs(np.linalg.det(lattice)))
+        if vol <= 1e-3:
+            continue
         sites = struct["sites"]
         frac = np.array([s["abc"] for s in sites], dtype=np.float32)
         sp = np.zeros(len(sites), dtype=np.int64)
@@ -241,7 +244,7 @@ def load_mp_elasticity(max_nsites: int = 20, r_max: float = 5.0, k_max: int = 32
             sp[idx_s] = elem_map[el]
         rel, nbr, emask = build_periodic_neighbors(frac, lattice, r_max=r_max, k_max=k_max)
         C4 = voigt6x6_to_tensor3x3x3x3(et6)
-        crystals.append((sp, rel, nbr, emask, C4))
+        crystals.append((sp, rel, nbr, emask, vol, C4))
 
     M = len(crystals)
     species = torch.zeros((M, max_nsites), dtype=torch.long)
@@ -249,18 +252,20 @@ def load_mp_elasticity(max_nsites: int = 20, r_max: float = 5.0, k_max: int = 32
     rel_pos = torch.zeros((M, max_nsites, k_max, 3), dtype=torch.float32)
     nbr_idx = torch.zeros((M, max_nsites, k_max), dtype=torch.long)
     edge_mask = torch.zeros((M, max_nsites, k_max), dtype=torch.float32)
+    cell_vol = torch.zeros((M,), dtype=torch.float32)
     C_target = torch.zeros((M, 3, 3, 3, 3), dtype=torch.float32)
 
-    for m, (sp, rel, nbr, emask, C4) in enumerate(crystals):
+    for m, (sp, rel, nbr, emask, vol, C4) in enumerate(crystals):
         n = len(sp)
         species[m, :n] = torch.from_numpy(sp)
         atom_mask[m, :n] = 1.0
         rel_pos[m, :n] = torch.from_numpy(rel)
         nbr_idx[m, :n] = torch.from_numpy(nbr)
         edge_mask[m, :n] = torch.from_numpy(emask)
+        cell_vol[m] = vol
         C_target[m] = torch.from_numpy(C4)
 
-    return species, atom_mask, rel_pos, nbr_idx, edge_mask, C_target, len(elem_map)
+    return species, atom_mask, rel_pos, nbr_idx, edge_mask, cell_vol, C_target, len(elem_map)
 
 
 # ---------------------------------------------------------------------------
@@ -356,10 +361,15 @@ def build_e3nn_real_baselines():
             self.ct_stiff = e3io.CartesianTensor("ijkl=jikl=ijlk=klij")
             self.head_stiff = o3.Linear(self.out_irreps, self.ct_stiff)
 
-        def forward_periodic(self, species, atom_mask, rel_pos, nbr_idx, edge_mask):
+        def forward_periodic(self, species, atom_mask, rel_pos, nbr_idx, edge_mask, cell_volume=None):
             B, N, K, _ = rel_pos.shape
             m = atom_mask.to(rel_pos.dtype)
             n_valid = m.sum(dim=1).clamp(min=1.0)
+            pool_denom = (
+                (cell_volume.to(rel_pos.dtype) / 20.0).clamp(min=1e-3)
+                if cell_volume is not None
+                else n_valid
+            )
             dist = torch.linalg.norm(rel_pos, dim=-1)
             unit = rel_pos / dist.unsqueeze(-1).clamp(min=1e-6)
             rbf, cutoff = self.rbf(dist)
@@ -379,7 +389,7 @@ def build_e3nn_real_baselines():
             w1_0, w1_2, w1_4 = w1.chunk(3, dim=-1)
             f0 = (w1_0 * sh[..., 0:1]).sum(dim=2)
             f2 = torch.einsum("nakc,nakm->nacm", w1_2, sh[..., 1:6]).reshape(B, N, -1)
-            f4_direct = torch.einsum("nakc,nakm->ncm", w1_4, sh[..., 6:15]).reshape(B, -1) / n_valid.unsqueeze(-1)
+            f4_direct = torch.einsum("nakc,nakm->ncm", w1_4, sh[..., 6:15]).reshape(B, -1) / pool_denom.unsqueeze(-1)
 
             feat = self.mp1_lin(torch.cat([f0, f2], dim=-1).reshape(B * N, -1)).reshape(B, N, -1) * m.unsqueeze(-1)
 
@@ -391,7 +401,7 @@ def build_e3nn_real_baselines():
             feat = (feat + self.mp2_lin(torch.cat([df0, df2], dim=-1).reshape(B * N, -1)).reshape(B, N, -1)) * m.unsqueeze(-1)
 
             mb = self.tp_readout(feat.reshape(B * N, -1), feat.reshape(B * N, -1)).reshape(B, N, -1)
-            mb_pool = (mb * m.unsqueeze(-1)).sum(dim=1) / n_valid.unsqueeze(-1)
+            mb_pool = (mb * m.unsqueeze(-1)).sum(dim=1) / pool_denom.unsqueeze(-1)
             # Add direct 4e bond contribution into the trailing 4e slice of out_irreps
             mb_pool = mb_pool.clone()
             mb_pool[:, -9 * self.mul :] = mb_pool[:, -9 * self.mul :] + f4_direct
@@ -499,7 +509,7 @@ def run_qm7b_benchmark(device: torch.device, xm: object | None, E3NNPol) -> None
 
 def run_mp_elasticity_benchmark(device: torch.device, xm: object | None, E3NNElast) -> None:
     print("=== Real Dataset 2: Materials Project Elasticity (de Jong et al. 2015, exact PBC) ===")
-    sp, amask, rel, nbr, emask, C4, num_sp = load_mp_elasticity(max_nsites=20, r_max=5.0, k_max=32)
+    sp, amask, rel, nbr, emask, cvol, C4, num_sp = load_mp_elasticity(max_nsites=20, r_max=5.0, k_max=32)
     M = sp.shape[0]
     print(f"Loaded {M} real crystals (<=20 sites) | species={num_sp} | K_max={rel.shape[2]}\n")
 
@@ -511,16 +521,19 @@ def run_mp_elasticity_benchmark(device: torch.device, xm: object | None, E3NNEla
     # Scale targets by 100 GPa during training for clean gradients; report metrics in GPa
     scale = 100.0
     tr_loader = DataLoader(
-        TensorDataset(sp[tr_idx], amask[tr_idx], rel[tr_idx], nbr[tr_idx], emask[tr_idx], C4[tr_idx] / scale),
+        TensorDataset(
+            sp[tr_idx], amask[tr_idx], rel[tr_idx], nbr[tr_idx], emask[tr_idx], cvol[tr_idx], C4[tr_idx] / scale
+        ),
         batch_size=32,
         shuffle=True,
     )
-    sp_te, am_te, rl_te, nb_te, em_te, c_te = (
+    sp_te, am_te, rl_te, nb_te, em_te, cv_te, c_te = (
         sp[te_idx].to(device),
         amask[te_idx].to(device),
         rel[te_idx].to(device),
         nbr[te_idx].to(device),
         emask[te_idx].to(device),
+        cvol[te_idx].to(device),
         C4[te_idx].to(device),
     )
     Q = random_reflection(device)
@@ -542,12 +555,18 @@ def run_mp_elasticity_benchmark(device: torch.device, xm: object | None, E3NNEla
 
         for _ in range(40):
             model.train()
-            for sb, amb, rlb, nbb, emb, cb in tr_loader:
-                sb, amb, rlb, nbb, emb, cb = (
-                    sb.to(device), amb.to(device), rlb.to(device), nbb.to(device), emb.to(device), cb.to(device)
+            for sb, amb, rlb, nbb, emb, cvb, cb in tr_loader:
+                sb, amb, rlb, nbb, emb, cvb, cb = (
+                    sb.to(device),
+                    amb.to(device),
+                    rlb.to(device),
+                    nbb.to(device),
+                    emb.to(device),
+                    cvb.to(device),
+                    cb.to(device),
                 )
                 opt.zero_grad()
-                _, pred_c = model.forward_periodic(sb, amb, rlb, nbb, emb)
+                _, pred_c = model.forward_periodic(sb, amb, rlb, nbb, emb, cell_volume=cvb)
                 loss = ((pred_c - cb) ** 2).mean()
                 loss.backward()
                 opt.step()
@@ -557,10 +576,10 @@ def run_mp_elasticity_benchmark(device: torch.device, xm: object | None, E3NNEla
 
         # Timing on batch=32
         model.train()
-        sb, amb, rlb, nbb, emb = sp_te[:32], am_te[:32], rl_te[:32], nb_te[:32], em_te[:32]
+        sb, amb, rlb, nbb, emb, cvb = sp_te[:32], am_te[:32], rl_te[:32], nb_te[:32], em_te[:32], cv_te[:32]
         for _ in range(3):
             opt.zero_grad()
-            _, pc = model.forward_periodic(sb, amb, rlb, nbb, emb)
+            _, pc = model.forward_periodic(sb, amb, rlb, nbb, emb, cell_volume=cvb)
             pc.pow(2).mean().backward()
         sync_device(device, xm)
         if device.type == "cuda":
@@ -568,7 +587,7 @@ def run_mp_elasticity_benchmark(device: torch.device, xm: object | None, E3NNEla
         t0 = time.perf_counter()
         for _ in range(10):
             opt.zero_grad()
-            _, pc = model.forward_periodic(sb, amb, rlb, nbb, emb)
+            _, pc = model.forward_periodic(sb, amb, rlb, nbb, emb, cell_volume=cvb)
             pc.pow(2).mean().backward()
             sync_device(device, xm)
         step_ms = (time.perf_counter() - t0) * 1000.0 / 10.0
@@ -576,7 +595,7 @@ def run_mp_elasticity_benchmark(device: torch.device, xm: object | None, E3NNEla
 
         model.eval()
         with torch.no_grad():
-            _, pred_scaled = model.forward_periodic(sp_te, am_te, rl_te, nb_te, em_te)
+            _, pred_scaled = model.forward_periodic(sp_te, am_te, rl_te, nb_te, em_te, cell_volume=cv_te)
             pred = pred_scaled * scale
             mae = (pred - c_te).abs().mean().item()
             rmse = torch.sqrt(((pred - c_te) ** 2).mean()).item()
@@ -588,7 +607,7 @@ def run_mp_elasticity_benchmark(device: torch.device, xm: object | None, E3NNEla
             kv_mae = (kv_p - kv_t).abs().mean().item()
 
             rl_rot = torch.einsum("ij,bnkj->bnki", Q, rl_te)
-            _, pred_r_scaled = model.forward_periodic(sp_te, am_te, rl_rot, nb_te, em_te)
+            _, pred_r_scaled = model.forward_periodic(sp_te, am_te, rl_rot, nb_te, em_te, cell_volume=cv_te)
             pred_r = pred_r_scaled * scale
             o3_err = (
                 pred_r - torch.einsum("ia,jb,kc,ld,nabcd->nijkl", Q, Q, Q, Q, pred)

@@ -10,7 +10,20 @@ from planar_eq.diagrams import (
 )
 from planar_eq.layers import MatrixFreePlanarLinear, PlanarQuadraticBlock
 from planar_eq.molecular import CartesianElasticityMPNN, CartesianPolarizabilityNet
-from planar_eq.ops import apply_factorization, symplectic_form
+from planar_eq.ops import (
+    apply_factorization,
+    decompose_stf_rank2,
+    decompose_stf_rank4,
+    project_stf_rank2,
+    project_stf_rank4,
+    symmetrize_minor_rank4,
+    symmetrize_rank2,
+    symmetrize_total_rank4,
+    symmetrize_voigt,
+    symplectic_form,
+    unit_vector_stf2,
+    unit_vector_stf4,
+)
 from planar_eq.symplectic import SymplecticPlanarFlow
 
 __all__ = [
@@ -22,11 +35,21 @@ __all__ = [
     "PlanarQuadraticBlock",
     "SymplecticPlanarFlow",
     "apply_factorization",
+    "decompose_stf_rank2",
+    "decompose_stf_rank4",
     "generate_basis",
     "generate_brauer_basis",
     "normalize_group",
+    "project_stf_rank2",
+    "project_stf_rank4",
     "prune_dependent_basis",
+    "symmetrize_minor_rank4",
+    "symmetrize_rank2",
+    "symmetrize_total_rank4",
+    "symmetrize_voigt",
     "symplectic_form",
+    "unit_vector_stf2",
+    "unit_vector_stf4",
 ]
 
 __version__ = "0.1.0"

@@ -46,6 +46,14 @@ def test_cartesian_polarizability_o3_equivariance_and_permutation_invariance():
 def test_cartesian_elasticity_mpnn_o3_equivariance_and_voigt_symmetry():
     torch.manual_seed(1)
     model = CartesianElasticityMPNN(num_species=3, tensor_channels=2).double()
+
+    # Verify symmetry-restricted Brauer-quotient basis counts (zero collinearity)
+    assert model.mp1_node_t2.num_basis == 1
+    assert model.mp2_node_t2.num_basis == 1
+    assert model.readout_stiff_2.num_basis == 2
+    assert model.readout_stiff_4_bond.num_basis == 1
+    assert model.readout_stiff_4_mb.num_basis == 11
+
     pos = torch.randn(3, 8, 3, dtype=torch.float64) * 1.6
     species = torch.randint(0, 3, (3, 8))
     Q = _random_o3_reflection(seed=22)
@@ -81,3 +89,37 @@ def test_molecular_models_autograd():
     s, c = m2(pos2, species)
     (s.pow(2).mean() + c.pow(2).mean()).backward()
     assert pos2.grad is not None and torch.isfinite(pos2.grad).all()
+
+
+def test_cartesian_elasticity_periodic_volume_o3_and_supercell_invariance():
+    """Verify O(3) equivariance and exact supercell (2N, 2V) intensive invariance of 1/V pooling."""
+    torch.manual_seed(3)
+    model = CartesianElasticityMPNN(num_species=4, tensor_channels=2).double()
+
+    B, N, K = 2, 4, 6
+    species = torch.randint(0, 4, (B, N))
+    atom_mask = torch.ones((B, N), dtype=torch.float64)
+    rel_pos = torch.randn(B, N, K, 3, dtype=torch.float64) * 1.8
+    nbr_idx = torch.randint(0, N, (B, N, K))
+    edge_mask = torch.ones((B, N, K), dtype=torch.float64)
+    cell_vol = torch.tensor([72.5, 115.0], dtype=torch.float64)
+    Q = _random_o3_reflection(seed=33)
+
+    with torch.no_grad():
+        s, c = model.forward_periodic(species, atom_mask, rel_pos, nbr_idx, edge_mask, cell_volume=cell_vol)
+
+        # 1. O(3) reflection equivariance (|det(Q * L)| == |det(L)| == cell_vol)
+        rel_rot = torch.einsum("ij,bnkj->bnki", Q, rel_pos)
+        s_r, c_r = model.forward_periodic(species, atom_mask, rel_rot, nbr_idx, edge_mask, cell_volume=cell_vol)
+        assert torch.allclose(s_r, torch.einsum("ia,jb,nab->nij", Q, Q, s), atol=1e-11)
+        assert torch.allclose(c_r, torch.einsum("ia,jb,kc,ld,nabcd->nijkl", Q, Q, Q, Q, c), atol=1e-11)
+
+        # 2. Exact supercell intensive invariance: 2x atoms + 2x volume => identical stress & C_ijkl
+        sp_2 = torch.cat([species, species], dim=1)
+        am_2 = torch.cat([atom_mask, atom_mask], dim=1)
+        rp_2 = torch.cat([rel_pos, rel_pos], dim=1)
+        ni_2 = torch.cat([nbr_idx, nbr_idx + N], dim=1)
+        em_2 = torch.cat([edge_mask, edge_mask], dim=1)
+        s_2, c_2 = model.forward_periodic(sp_2, am_2, rp_2, ni_2, em_2, cell_volume=2.0 * cell_vol)
+        assert torch.allclose(s_2, s, atol=1e-12)
+        assert torch.allclose(c_2, c, atol=1e-12)
