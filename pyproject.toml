@@ -1,0 +1,31 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "planar-equivariance"
+version = "0.1.0"
+description = "Matrix-free equivariant tensor engine for O(n), SO(n), Sp(n), and S_n using Pearce-Crump diagrammatic factorization"
+readme = "README.md"
+requires-python = ">=3.10"
+license = {text = "MIT"}
+dependencies = [
+    "torch>=2.1",
+    "numpy>=1.24",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=7.4",
+]
+export = [
+    "onnx>=1.15",
+    "onnxruntime>=1.16",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/planar_eq"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-v"
