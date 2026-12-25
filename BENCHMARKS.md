@@ -143,6 +143,28 @@ Zero Python loops over $L$ (batched brickwork `safe_svd` + $O(\log_2 L)$ log-sca
 
 ---
 
+## 7. Real-Data Chemistry & Materials Benchmarks vs. `e3nn`
+
+`python benchmarks/bench_real_data.py` — public quantum-chemistry & DFT crystal datasets (identical quadratic RBF, cosine cutoff, and neighbor graphs for both models).
+
+### Real Dataset 1 — QM7b LR-CCSD Polarizability (Wilkins et al., *PNAS* 2019; 6,000 molecules, `5k` train / `1k` test)
+
+| Model | Params | Fwd+Bwd (T4) | Peak VRAM | Full $\alpha$ RMSE (a.u.) | Full $\alpha$ MAE (a.u.) | $R^2$ | Iso MAE | Aniso MAE | $O(3)$ Err |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **`planar-equivariance` (`CartesianPolarizabilityNet`)** | 5,147 | **`12.54 ms` (3.25×)** | **`48.9 MB`** | **`2.086`** | **`1.270`** | **`0.9496`** | **`1.505`** | `1.081` | `4.58e-05` |
+| `e3nn` (`Spherical PolarizabilityNet`) | 3,962 | `40.70 ms` | `53.1 MB` | `2.115` | `1.310` | `0.9482` | `1.758` | **`1.043`** | `6.10e-05` |
+
+### Real Dataset 2 — Materials Project Elasticity (de Jong et al., *Sci. Data* 2015; 1,005 crystals $\le 20$ sites, 63 elements, exact PBC)
+
+| Model | Params | Fwd+Bwd (T4) | Peak VRAM | $C_{ijkl}$ MAE (GPa) | $C_{ijkl}$ RMSE (GPa) | $R^2$ | Voigt $K_V$ MAE (GPa) | $O(3)$ Err |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **`planar-equivariance` (`CartesianElasticityMPNN`)** | 7,920 | **`35.15 ms` (3.79×)** | `74.7 MB` | `6.65` | `18.81` | `0.7278` | `18.04` | `7.63e-04` |
+| `e3nn` (`Periodic Spherical ElasticityMPNN`) | 5,656 | `133.36 ms` | **`51.3 MB`** | **`5.49`** | **`16.08`** | **`0.8011`** | **`11.56`** | `3.66e-04` |
+
+> **Honest takeaway:** On real **QM7b LR-CCSD molecules**, `CartesianPolarizabilityNet` beats `e3nn` on **speed (3.25×)**, **VRAM (`48.9` vs `53.1 MB`)**, and **full-tensor RMSE/MAE/$R^2$**. On real **63-element Materials Project crystals** (~800 training crystals across 63 elements), `CartesianElasticityMPNN` remains **3.79× faster**, while `e3nn` generalizes better (`R² = 0.8011` vs `0.7278`, $K_V$ MAE `11.56` vs `18.04 GPa`) due to lower parameter count in the 4th-order readout — a clear target for regularization/architecture refinement in `v0.2.0`.
+
+---
+
 ## Reproducing
 
 ```bash
@@ -153,4 +175,5 @@ python benchmarks/bench_tbnn_baselines.py
 python benchmarks/bench_symplectic.py
 python benchmarks/bench_q_discovery.py
 python benchmarks/bench_molecular_tensors.py
+python benchmarks/bench_real_data.py
 ```

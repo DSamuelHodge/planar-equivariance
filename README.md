@@ -54,14 +54,11 @@ Omega = 0.5 * (torch.randn(32, 3, 3) - torch.randn(32, 3, 3).transpose(-2, -1))
 b = tbnn(S, Omega)  # strictly symmetric, traceless, realizable, O(3)-equivariant
 ```
 
-## Benchmarks
+## Documentation & Benchmarks
 
-See [BENCHMARKS.md](BENCHMARKS.md) for full Tesla T4 GPU benchmarks, including:
-- Matrix-free `O(n)` scaling across `n = 3..16` and `torch.compile` speedups
-- Native Cartesian $n=3$ elasticity (`4 -> 2`) vs. `e3nn`
-- CFD turbulence closure vs. Ling et al. (2016) TBNN
-- $Sp(6)$ Hamiltonian phase-space flow under non-orthogonal canonical squeezes
-- Noisy, far-from-XXX, and joint $(q, J, h_z)$ quantum-group discovery + vectorized MPS scaling to $L = 100$
+- **Documentation (Blume):** Browse [docs/](docs/) or run `cd docs && npx blume dev` ([Blume](https://useblume.dev/)).
+- **Technical Report (`v0.1.0`):** See [docs/technical-report.md](docs/technical-report.md).
+- **Benchmarks:** See [BENCHMARKS.md](BENCHMARKS.md) for full Tesla T4 GPU benchmarks (matrix-free `O(n)` scaling, `e3nn` comparisons, Ling et al. 2016 TBNN, $Sp(6)$ symplectic dynamics, real QM7b & Materials Project elasticity, and Track 2 $q$-discovery + $L=100$ MPS scaling).
 
 ## Running Tests
 
