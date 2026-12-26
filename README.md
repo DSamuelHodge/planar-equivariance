@@ -57,11 +57,24 @@ b = tbnn(S, Omega)  # strictly symmetric, traceless, realizable, O(3)-equivarian
 ## Documentation & Benchmarks
 
 - **Documentation (Blume):** Live at [dsamuelhodge.github.io/planar-equivariance](https://dsamuelhodge.github.io/planar-equivariance/) (source in [docs/](docs/), preview locally with `cd docs && npm install && npm run dev`).
-- **Technical Report (`v0.1.0`):** See [docs/technical-report.md](docs/technical-report.md).
-- **Benchmarks:** See [BENCHMARKS.md](BENCHMARKS.md) for full Tesla T4 GPU benchmarks (matrix-free `O(n)` scaling, `e3nn` comparisons, Ling et al. 2016 TBNN, $Sp(6)$ symplectic dynamics, real QM7b & Materials Project elasticity, and Track 2 $q$-discovery + $L=100$ MPS scaling).
+- **Technical Report (`v0.2.0`):** See [docs/technical-report.mdx](docs/technical-report.mdx).
+- **Benchmarks:** See [BENCHMARKS.md](BENCHMARKS.md) for verified Tesla T4 GPU and CPU benchmarks (matrix-free `O(n)/SO(n)/Sp(n)/S_n` scaling, `e3nn` comparisons, Ling et al. 2016 TBNN, $Sp(6)$ symplectic dynamics, real QM7b & Materials Project elasticity, Phase 1 non-Hermitian / ground-state $q$-discovery, and `L=128` MPS scaling).
 
-## Running Tests
+## Scope Boundaries
+
+- **Classical vs. quantum scope:** Matrix-free classical layers (`MatrixFreePlanarLinear`) support arbitrary dimension `n` across `O(n)`, `SO(n)`, `Sp(n)`, and `S_n`. Differentiable `q` in `planar_eq.quantum` targets the `n=2` Temperley–Lieb / Kauffman-bracket sector (`U_q(sl_2)`), keeping basis dimensions at Catalan numbers `C_{(k+l)/2}` without `1/(q - q^{-1})` poles.
+- **Biological applications:** Future structural-biology applications (Phases 2–3) frame `planar_eq.quantum` strictly as a **differentiable Kauffman-bracket / chiral topological readout** paired with 3D `SE(3)` geometry—not as quantum-anyon biology.
+
+## Running Tests & CI
 
 ```bash
 pytest -v
+```
+
+For CUDA/XLA verification on GPU/TPU machines (in addition to automated CPU CI in `.github/workflows/ci.yml`):
+
+```bash
+python benchmarks/bench_phase1_nonhermitian.py
+python benchmarks/bench_classical_suite.py
+python benchmarks/bench_engine_upgrades.py
 ```

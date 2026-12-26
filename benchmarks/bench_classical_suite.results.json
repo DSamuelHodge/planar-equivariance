@@ -1,0 +1,273 @@
+{
+  "device": "cpu",
+  "torch": "2.16.0+cpu",
+  "classical_groups": [
+    {
+      "group": "O(n)",
+      "n": 3,
+      "in_order": 2,
+      "out_order": 2,
+      "basis": 3,
+      "params": 48,
+      "fwd_bwd_ms": 0.4729200154542923,
+      "dense_single_matrix_mb": 0.000308990478515625,
+      "equiv_err": 4.76837158203125e-07
+    },
+    {
+      "group": "O(n)",
+      "n": 3,
+      "in_order": 4,
+      "out_order": 2,
+      "basis": 15,
+      "params": 60,
+      "fwd_bwd_ms": 0.9468399919569492,
+      "dense_single_matrix_mb": 0.002780914306640625,
+      "equiv_err": 1.430511474609375e-06
+    },
+    {
+      "group": "O(n)",
+      "n": 3,
+      "in_order": 4,
+      "out_order": 4,
+      "basis": 91,
+      "params": 364,
+      "fwd_bwd_ms": 2.559960004873574,
+      "dense_single_matrix_mb": 0.025028228759765625,
+      "equiv_err": 8.344650268554688e-07
+    },
+    {
+      "group": "O(n)",
+      "n": 6,
+      "in_order": 4,
+      "out_order": 2,
+      "basis": 15,
+      "params": 60,
+      "fwd_bwd_ms": 0.9457999840378761,
+      "dense_single_matrix_mb": 0.177978515625,
+      "equiv_err": 2.086162567138672e-06
+    },
+    {
+      "group": "SO(n)",
+      "n": 3,
+      "in_order": 2,
+      "out_order": 1,
+      "basis": 1,
+      "params": 16,
+      "fwd_bwd_ms": 0.6716199917718768,
+      "dense_single_matrix_mb": 0.000102996826171875,
+      "equiv_err": 4.76837158203125e-07
+    },
+    {
+      "group": "SO(n)",
+      "n": 3,
+      "in_order": 3,
+      "out_order": 2,
+      "basis": 6,
+      "params": 24,
+      "fwd_bwd_ms": 1.534499996341765,
+      "dense_single_matrix_mb": 0.000926971435546875,
+      "equiv_err": 9.5367431640625e-07
+    },
+    {
+      "group": "SO(n)",
+      "n": 4,
+      "in_order": 2,
+      "out_order": 2,
+      "basis": 4,
+      "params": 16,
+      "fwd_bwd_ms": 0.8235999848693609,
+      "dense_single_matrix_mb": 0.0009765625,
+      "equiv_err": 7.152557373046875e-07
+    },
+    {
+      "group": "Sp(n)",
+      "n": 4,
+      "in_order": 2,
+      "out_order": 2,
+      "basis": 3,
+      "params": 48,
+      "fwd_bwd_ms": 0.8282399969175458,
+      "dense_single_matrix_mb": 0.0009765625,
+      "equiv_err": 7.152557373046875e-07
+    },
+    {
+      "group": "Sp(n)",
+      "n": 6,
+      "in_order": 2,
+      "out_order": 2,
+      "basis": 3,
+      "params": 48,
+      "fwd_bwd_ms": 0.4499000031501055,
+      "dense_single_matrix_mb": 0.00494384765625,
+      "equiv_err": 7.152557373046875e-07
+    },
+    {
+      "group": "Sp(n)",
+      "n": 6,
+      "in_order": 4,
+      "out_order": 2,
+      "basis": 15,
+      "params": 60,
+      "fwd_bwd_ms": 2.0106000127270818,
+      "dense_single_matrix_mb": 0.177978515625,
+      "equiv_err": 2.384185791015625e-06
+    },
+    {
+      "group": "S_n",
+      "n": 4,
+      "in_order": 2,
+      "out_order": 2,
+      "basis": 15,
+      "params": 240,
+      "fwd_bwd_ms": 1.304699992761016,
+      "dense_single_matrix_mb": 0.0009765625,
+      "equiv_err": 4.76837158203125e-07
+    },
+    {
+      "group": "S_n",
+      "n": 6,
+      "in_order": 2,
+      "out_order": 2,
+      "basis": 15,
+      "params": 240,
+      "fwd_bwd_ms": 0.9268800029531121,
+      "dense_single_matrix_mb": 0.00494384765625,
+      "equiv_err": 9.5367431640625e-07
+    },
+    {
+      "group": "S_n",
+      "n": 8,
+      "in_order": 2,
+      "out_order": 1,
+      "basis": 5,
+      "params": 80,
+      "fwd_bwd_ms": 1.0214600013568997,
+      "dense_single_matrix_mb": 0.001953125,
+      "equiv_err": 1.9073486328125e-06
+    }
+  ],
+  "dense_memory_wall": [
+    {
+      "n": 3,
+      "k": 2,
+      "l": 2,
+      "total_rank": 4,
+      "groups": "O/Sp/S_n",
+      "single_basis_matrix_mb": 0.000308990478515625,
+      "weight_space_projector_gb": 2.4441629648208618e-05
+    },
+    {
+      "n": 3,
+      "k": 3,
+      "l": 3,
+      "total_rank": 6,
+      "groups": "O/SO/S_n",
+      "single_basis_matrix_mb": 0.002780914306640625,
+      "weight_space_projector_gb": 0.001979772001504898
+    },
+    {
+      "n": 3,
+      "k": 4,
+      "l": 2,
+      "total_rank": 6,
+      "groups": "O/SO/S_n",
+      "single_basis_matrix_mb": 0.002780914306640625,
+      "weight_space_projector_gb": 0.001979772001504898
+    },
+    {
+      "n": 3,
+      "k": 4,
+      "l": 4,
+      "total_rank": 8,
+      "groups": "O/SO/S_n",
+      "single_basis_matrix_mb": 0.025028228759765625,
+      "weight_space_projector_gb": 0.16036153212189674
+    },
+    {
+      "n": 3,
+      "k": 5,
+      "l": 4,
+      "total_rank": 9,
+      "groups": "SO/S_n",
+      "single_basis_matrix_mb": 0.07508468627929688,
+      "weight_space_projector_gb": 1.4432537890970707
+    },
+    {
+      "n": 4,
+      "k": 2,
+      "l": 2,
+      "total_rank": 4,
+      "groups": "O/Sp/S_n",
+      "single_basis_matrix_mb": 0.0009765625,
+      "weight_space_projector_gb": 0.000244140625
+    },
+    {
+      "n": 4,
+      "k": 4,
+      "l": 2,
+      "total_rank": 6,
+      "groups": "O/Sp/S_n",
+      "single_basis_matrix_mb": 0.015625,
+      "weight_space_projector_gb": 0.0625
+    },
+    {
+      "n": 4,
+      "k": 4,
+      "l": 4,
+      "total_rank": 8,
+      "groups": "O/SO/Sp/S_n",
+      "single_basis_matrix_mb": 0.25,
+      "weight_space_projector_gb": 16.0
+    },
+    {
+      "n": 4,
+      "k": 5,
+      "l": 4,
+      "total_rank": 9,
+      "groups": "SO/S_n",
+      "single_basis_matrix_mb": 1.0,
+      "weight_space_projector_gb": 256.0
+    },
+    {
+      "n": 6,
+      "k": 4,
+      "l": 2,
+      "total_rank": 6,
+      "groups": "O/Sp/S_n",
+      "single_basis_matrix_mb": 0.177978515625,
+      "weight_space_projector_gb": 8.109146118164062
+    },
+    {
+      "n": 6,
+      "k": 4,
+      "l": 4,
+      "total_rank": 8,
+      "groups": "O/SO/Sp/S_n",
+      "single_basis_matrix_mb": 6.4072265625,
+      "weight_space_projector_gb": 10509.453369140625
+    },
+    {
+      "n": 8,
+      "k": 4,
+      "l": 2,
+      "total_rank": 6,
+      "groups": "O/Sp/S_n",
+      "single_basis_matrix_mb": 1.0,
+      "weight_space_projector_gb": 256.0
+    },
+    {
+      "n": 8,
+      "k": 4,
+      "l": 4,
+      "total_rank": 8,
+      "groups": "O/SO/Sp/S_n",
+      "single_basis_matrix_mb": 64.0,
+      "weight_space_projector_gb": 1048576.0
+    }
+  ],
+  "external_baselines": {
+    "emlp": "not_installed",
+    "e3nn": "not_installed",
+    "cuequivariance_torch": "not_installed"
+  }
+}

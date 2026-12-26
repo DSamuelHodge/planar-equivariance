@@ -24,7 +24,11 @@ from planar_eq.quantum import (
     build_pauli_xxz_bond,
     build_uq_sl2_coproducts,
     build_uq_sl2_primitives,
+    build_xxz_mpo_tensors,
+    compute_biorthogonal_expectation,
+    compute_eigenvalue_residual,
     compute_energy_and_variance,
+    compute_mps_eigenvalue_residual,
     quantum_planar_mult,
     safe_svd,
 )
@@ -451,3 +455,266 @@ def test_primitives_and_layers_validation_guards():
         QuantumPlanarLinear(BASIS_2_TO_2, 1, 1, owns_q=False)(torch.randn(2, 1, 2, 2))
     with pytest.raises(ValueError):
         QuantumPlanarNet(2, 3, 2)(torch.randn(2, 2, 2, 2))
+    with pytest.raises(ValueError):
+        QuantumScalarGate(2, gate_mode="mlp_tanh", complex_weights=True)
+
+
+def test_quantum_scalar_gate_mlp_tanh_real_equivariance():
+    torch.manual_seed(19)
+    lr = torch.tensor(math.log(1.5), dtype=torch.float64)
+    gm = torch.tensor(0.0, dtype=torch.float64)
+    q, cap, _, _, _ = build_uq_sl2_primitives(lr, gm, use_complex=False)
+    cop2 = build_uq_sl2_coproducts(q, order=2)
+
+    gate = QuantumScalarGate(3, gate_mode="mlp_tanh", dtype=torch.float64)
+    h = torch.randn(4, 3, 2, 2, dtype=torch.float64)
+    eps = 1e-6
+    for op_name in ("E", "F", "K"):
+        d2 = cop2[op_name].reshape(2, 2, 2, 2).real
+        h_act = torch.einsum("ijpq,bnpq->bnij", d2, h)
+        if op_name == "K":
+            lhs = gate(h_act, cap)
+        else:
+            lhs = (gate(h + eps * h_act, cap) - gate(h - eps * h_act, cap)) / (2.0 * eps)
+        rhs = torch.einsum("ijpq,bnpq->bnij", d2, gate(h, cap))
+        assert torch.allclose(lhs, rhs, atol=1e-7), f"mlp_tanh failed for {op_name}"
+
+    # Complex input must raise ValueError cleanly
+    with pytest.raises(ValueError):
+        gate(h.to(torch.complex128), cap.to(torch.complex128))
+
+
+@pytest.mark.parametrize("q_mode", ["real", "unit_circle", "complex"])
+def test_quantum_planar_net_autograd_all_q_modes(q_mode):
+    torch.manual_seed(23)
+    net = QuantumPlanarNet(
+        in_channels=2,
+        hidden_channels=3,
+        out_channels=2,
+        num_layers=2,
+        q_init_r=1.25 if q_mode != "unit_circle" else 1.0,
+        q_init_gamma=0.45 if q_mode != "real" else 0.0,
+        q_mode=q_mode,
+        gate_mode="mlp_tanh" if q_mode == "real" else "bilinear",
+        use_catalan_2_to_2=True,
+        dtype=torch.float64,
+    )
+    x = torch.randn(4, 2, 2, 2, 2, 2, dtype=torch.float64)
+    out = net(x)
+    loss = out.abs().pow(2).mean()
+    loss.backward()
+
+    if q_mode in ("real", "complex"):
+        assert net.log_r.grad is not None and torch.isfinite(net.log_r.grad)
+        assert net.log_r.grad.abs().item() > 0.0
+    if q_mode in ("unit_circle", "complex"):
+        assert net.gamma.grad is not None and torch.isfinite(net.gamma.grad)
+        assert net.gamma.grad.abs().item() > 0.0
+    for name, p in net.named_parameters():
+        if "weight" in name:
+            assert p.grad is not None and torch.isfinite(p.grad).all()
+            assert p.grad.abs().max().item() > 0.0
+
+
+@pytest.mark.parametrize("q_mode,use_complex", [("real", False), ("unit_circle", True), ("complex", True)])
+def test_torch_compile_no_graph_breaks_quantum_primitives_and_net(q_mode, use_complex):
+    torch._dynamo.reset()
+
+    def prim_fn(lr, gm):
+        q, cap, cup, R, R_inv = build_uq_sl2_primitives(lr, gm, use_complex=use_complex)
+        return q, cap, cup, R, R_inv
+
+    lr = torch.tensor(math.log(1.3), dtype=torch.float64, requires_grad=(q_mode != "unit_circle"))
+    gm = torch.tensor(0.5 if use_complex else 0.0, dtype=torch.float64, requires_grad=(q_mode != "real"))
+    expl_prim = torch._dynamo.explain(prim_fn)(lr, gm)
+    assert expl_prim.graph_break_count == 0, f"Primitive graph breaks: {expl_prim.break_reasons}"
+
+    compiled_prim = torch.compile(prim_fn, backend="eager", fullgraph=True)
+    _, cap, cup, _, _ = compiled_prim(lr, gm)
+    assert torch.isfinite(cap.abs()).all() and torch.isfinite(cup.abs()).all()
+
+    net = QuantumPlanarNet(
+        in_channels=1,
+        hidden_channels=2,
+        out_channels=1,
+        num_layers=2,
+        q_init_r=1.2 if q_mode != "unit_circle" else 1.0,
+        q_init_gamma=0.4 if use_complex else 0.0,
+        q_mode=q_mode,
+        gate_mode="bilinear",
+        use_catalan_2_to_2=True,
+        dtype=torch.float64,
+    )
+    x = torch.randn(2, 1, 2, 2, 2, 2, dtype=torch.float64)
+    expl_net = torch._dynamo.explain(net)(x)
+    assert expl_net.graph_break_count == 0, f"Net graph breaks: {expl_net.break_reasons}"
+
+    compiled_net = torch.compile(net, backend="eager", fullgraph=True)
+    loss = compiled_net(x).abs().pow(2).mean()
+    loss.backward()
+    if q_mode in ("real", "complex"):
+        assert net.log_r.grad is not None and torch.isfinite(net.log_r.grad)
+    if q_mode in ("unit_circle", "complex"):
+        assert net.gamma.grad is not None and torch.isfinite(net.gamma.grad)
+
+
+@pytest.mark.parametrize(
+    "q_val,h_z",
+    [
+        (1.8, 0.0),
+        (1.8, 0.35),
+        (cmath.exp(1j * math.pi / 3.0), 0.0),
+        (cmath.exp(1j * math.pi / 3.0), 0.25),
+        (1.4 * cmath.exp(1j * 0.55), -0.3),
+    ],
+)
+def test_xxz_mpo_and_eigenvalue_residual_exact_parity(q_val, h_z):
+    torch.manual_seed(31)
+    L = 4
+    chi = 3
+    J = 1.3
+    E_shift = -1.7
+    is_c = isinstance(q_val, complex)
+    dtype = torch.complex128 if is_c else torch.float64
+
+    # Random open-boundary MPS cores
+    cores = torch.randn(L, chi, 2, chi, dtype=dtype) * 0.4
+    cores.requires_grad_(True)
+    q_t = torch.tensor(q_val, dtype=dtype, requires_grad=True)
+
+    # Contract MPS to exact statevector
+    psi = cores[0, 0]
+    for s in range(1, L - 1):
+        psi = torch.einsum("...a,adb->...db", psi, cores[s])
+    psi = torch.einsum("...a,ad->...d", psi, cores[L - 1, :, :, 0]).reshape(-1)
+
+    # 1. Verify MPO matrix equals dense H(q) - E_shift * I
+    W = build_xxz_mpo_tensors(q_t.detach(), L, energy=E_shift, J=J, h_z=h_z, dtype=dtype)
+    H_mpo = W[0, 0]  # (2, 2, 5)
+    for s in range(1, L - 1):
+        H_mpo = torch.einsum("...v,vpqw->...pqw", H_mpo, W[s])
+    H_mpo = torch.einsum("...v,vpq->...pq", H_mpo, W[L - 1, :, :, :, 4])
+    # Permute interleaved (o0,i0,o1,i1,...) -> (o0,o1,...,i0,i1,...)
+    out_axes = list(range(0, 2 * L, 2))
+    in_axes = list(range(1, 2 * L, 2))
+    H_mpo = H_mpo.permute(out_axes + in_axes).reshape(1 << L, 1 << L)
+
+    h_bond = build_pauli_xxz_bond(q_t.detach(), J=J, dtype=dtype)
+    eye = torch.eye(1 << L, dtype=dtype)
+    H_ref = torch.stack([apply_xxz_matrix_free(eye[k], L, h_bond, h_z=h_z) for k in range(1 << L)], dim=1)
+    H_ref = H_ref - E_shift * eye
+    assert torch.allclose(H_mpo, H_ref, atol=1e-12)
+
+    # 2. Verify MPS residual matches exact statevector residual & has finite grads
+    res_mps, E_mps = compute_mps_eigenvalue_residual(cores, q_t, energy=None, J=J, h_z=h_z)
+    res_sv, E_sv = compute_eigenvalue_residual(psi.detach(), q_t.detach(), energy=None, J=J, h_z=h_z)
+    assert torch.allclose(E_mps, E_sv, atol=1e-10)
+    assert torch.allclose(res_mps, res_sv, atol=1e-10)
+
+    res_mps.backward()
+    assert cores.grad is not None and torch.isfinite(cores.grad).all()
+    assert q_t.grad is not None and torch.isfinite(q_t.grad)
+
+
+def test_biorthogonal_expectation_exact_and_non_hermitian_vqe():
+    torch.manual_seed(41)
+    L = 4
+    gamma = math.pi / 3.0  # critical PT-symmetric non-Hermitian regime
+    q_val = cmath.exp(1j * gamma)
+    h_bond = build_pauli_xxz_bond(q=q_val, J=1.0, dtype=torch.complex128)
+
+    # Build exact H(q) and confirm non-Hermitian but complex-symmetric
+    eye = torch.eye(1 << L, dtype=torch.complex128)
+    H = torch.stack([apply_xxz_matrix_free(eye[k], L, h_bond) for k in range(1 << L)], dim=1)
+    assert not torch.allclose(H, H.mH, atol=1e-3)
+    assert torch.allclose(H, H.T, atol=1e-12)
+
+    # Exact MPS biorthogonal Rayleigh quotient matches statevector formula
+    chi = 3
+    c_L = torch.randn(L, chi, 2, chi, dtype=torch.complex128) * 0.4
+    c_R = torch.randn(L, chi, 2, chi, dtype=torch.complex128) * 0.4
+    for mode in ("kogge_stone", "sequential"):
+        e_bio, ov = compute_biorthogonal_expectation(c_L, c_R, h_bond, env_mode=mode)
+        def _to_sv(cs):
+            p = cs[0, 0]
+            for s in range(1, L - 1):
+                p = torch.einsum("...a,adb->...db", p, cs[s])
+            return torch.einsum("...a,ad->...d", p, cs[L - 1, :, :, 0]).reshape(-1)
+        pL, pR = _to_sv(c_L), _to_sv(c_R)
+        e_ref = torch.vdot(pL, H @ pR) / torch.vdot(pL, pR)
+        ov_ref = (torch.vdot(pL, pR).abs() ** 2) / (torch.vdot(pL, pL).real * torch.vdot(pR, pR).real)
+        assert torch.allclose(e_bio, e_ref, atol=1e-10)
+        assert torch.allclose(ov, ov_ref, atol=1e-10)
+
+    # Test MPSQuantumPlanarVQE biorthogonal_energy API & finite gradients
+    vqe_R = MPSQuantumPlanarVQE(L=4, depth=1, max_bond_dim=4, q_init_gamma=gamma, q_mode="unit_circle", dtype=torch.float64)
+    vqe_L = MPSQuantumPlanarVQE(L=4, depth=1, max_bond_dim=4, q_init_gamma=gamma, q_mode="unit_circle", dtype=torch.float64)
+    e_b, ov_b = vqe_R.biorthogonal_energy(vqe_L, h_bond=h_bond)
+    assert torch.isfinite(e_b.abs()) and torch.isfinite(ov_b)
+    e_b.real.backward()
+    assert vqe_R.gamma.grad is not None and torch.isfinite(vqe_R.gamma.grad)
+
+
+@pytest.mark.parametrize(
+    "label,mode,r_true,g_true,r_init,g_init",
+    [
+        ("gapped", "real", 2.0, 0.0, 1.1, 0.0),
+        ("isotropic", "complex", 1.0, 0.0, 1.35, 0.35),
+        ("critical", "unit_circle", 1.0, math.pi / 3.0, 1.0, 0.15),
+    ],
+)
+def test_inverse_q_recovery_from_single_ground_state(label, mode, r_true, g_true, r_init, g_init):
+    """Recover true (log_r, gamma) to < 1e-3 purely from ONE ground state |psi_0> (no H*psi labels)."""
+    L = 4
+    q_true = r_true * cmath.exp(1j * g_true)
+    h_bond = build_pauli_xxz_bond(q=q_true, J=1.0, dtype=torch.complex128)
+    eye = torch.eye(1 << L, dtype=torch.complex128)
+    H = torch.stack([apply_xxz_matrix_free(eye[k], L, h_bond) for k in range(1 << L)], dim=1)
+    evals, evecs = torch.linalg.eig(H)
+    gs_idx = int(torch.argmin(evals.real).item())
+    psi_0 = evecs[:, gs_idx]
+    psi_0 = psi_0 / psi_0.norm()
+
+    log_r = torch.tensor(math.log(r_init), dtype=torch.float64, requires_grad=(mode != "unit_circle"))
+    gamma = torch.tensor(g_init, dtype=torch.float64, requires_grad=(mode != "real"))
+    params = [p for p in (log_r, gamma) if p.requires_grad]
+    opt = torch.optim.Adam(params, lr=0.05)
+
+    for _ in range(300):
+        opt.zero_grad()
+        q = torch.exp(log_r) if mode == "real" else torch.exp(torch.complex(log_r, gamma))
+        res, _ = compute_eigenvalue_residual(psi_0, q, energy=None, J=1.0)
+        res.backward()
+        opt.step()
+
+    assert abs(log_r.item() - math.log(r_true)) < 1e-3, f"{label}: log_r err"
+    assert abs(gamma.item() - g_true) < 1e-3, f"{label}: gamma err"
+
+
+def test_mps_vqe_L128_and_q_to_1_finite_grads():
+    torch.manual_seed(0)
+    # Test L = 128 forward + backward + exact MPO residual
+    vqe = MPSQuantumPlanarVQE(
+        L=128, depth=1, max_bond_dim=4, q_init_gamma=math.pi / 4.0, q_mode="unit_circle"
+    )
+    h_bond = build_pauli_xxz_bond(q=cmath.exp(1j * math.pi / 4.0), J=1.0, dtype=torch.complex64)
+    e, var = vqe.energy(h_bond)
+    e.backward()
+    assert torch.isfinite(e) and torch.isfinite(var)
+    assert vqe.gamma.grad is not None and torch.isfinite(vqe.gamma.grad)
+
+    # Exact MPO residual at L = 128 (zero statevector allocation!)
+    vqe.zero_grad()
+    res, E_res = vqe.residual_energy(q=cmath.exp(1j * math.pi / 4.0))
+    res.backward()
+    assert torch.isfinite(res) and res.item() >= 0.0 and torch.isfinite(E_res.abs())
+    assert vqe.gamma.grad is not None and torch.isfinite(vqe.gamma.grad)
+
+    # q -> 1 limit (SU(2) multiplet degeneracy) must have zero NaN gradients
+    for g in (1e-2, 1e-3, 1e-4, 0.0):
+        v = MPSQuantumPlanarVQE(L=8, depth=2, max_bond_dim=4, q_init_gamma=g, q_mode="unit_circle", dtype=torch.float64)
+        hb = build_pauli_xxz_bond(q=cmath.exp(1j * g), J=1.0, dtype=torch.complex128)
+        en, _ = v.energy(hb)
+        en.backward()
+        assert torch.isfinite(en)
+        assert v.gamma.grad is not None and torch.isfinite(v.gamma.grad)

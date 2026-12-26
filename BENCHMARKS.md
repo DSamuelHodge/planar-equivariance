@@ -227,6 +227,74 @@ Zero Python loops over $L$ (batched brickwork `safe_svd` + $O(\log_2 L)$ log-sca
 
 ---
 
+## 9. Phase 1 — Non-Hermitian VQE, Ground-State `q` Recovery & Root-of-Unity Stress Tests (CPU)
+
+`python benchmarks/bench_phase1_nonhermitian.py` *(measured on CPU, `PyTorch 2.16.0+cpu` — run on T4 GPU to collect CUDA timings)*
+
+### Single-Ground-State Inverse `q` Recovery (Zero `H*psi` Action Labels, $L=4$)
+
+Minimizing `compute_eigenvalue_residual(psi_0, q)` ($\|(H(q) - E(q))|\psi_0\rangle\|^2 / \|\psi_0\|^2$) from a **single** ground state $|\psi_0\rangle$:
+
+| Case | $|\text{err } \log r|$ | $|\text{err } \gamma|$ | Residual | Pass ($< 10^{-3}$) |
+| :--- | :---: | :---: | :---: | :---: |
+| Gapped ($q=2.0, \Delta=1.25$) | `2.46e-09` | `0.00e+00` | `1.80e-17` | YES |
+| Gapped ($q=3.3, \Delta=1.80$) | `2.19e-08` | `0.00e+00` | `1.55e-16` | YES |
+| Isotropic ($q=1.0, \Delta=1.00$) | `5.43e-10` | `1.37e-11` | `3.73e-18` | YES |
+| Critical ($\gamma=\pi/3, \Delta=0.50$) | `0.00e+00` | `9.52e-09` | `9.47e-17` | YES |
+| Critical ($\gamma=\pi/2, \Delta=0.00$) | `0.00e+00` | `1.67e-08` | `1.38e-16` | YES |
+| Critical ($\gamma=2\pi/3, \Delta=-0.50$) | `0.00e+00` | `4.95e-09` | `1.64e-16` | YES |
+| Critical ($\gamma=-\pi/3, \Delta=0.50$) | `0.00e+00` | `8.49e-09` | `2.18e-16` | YES |
+
+- **Gapped Hermitian VQE ($L=4, q=2.0$):** `E0_exact = -5.63746`, `VQE = -5.63746` (`|err| = 7.53e-07`).
+- **Critical Non-Hermitian Residual VQE ($L=4, \gamma=\pi/3$):** `E0_exact = -3.00000`, `VQE = -3.02420`, residual `5.97e-04`.
+
+### `MPSQuantumPlanarVQE` Scaling to $L=128$ (CPU, `depth=1, chi=6, complex64`)
+
+| $L$ | Fused KS ms | Hybrid Blocked ms | Sequential ms | Best Speedup vs. Seq | Any NaN? |
+| :---: | :---: | :---: | :---: | :---: | :---: |
+| 32 | **`27.52`** | `27.84` | `51.11` | **1.86×** | NO |
+| 64 | `50.31` | **`36.72`** | `113.76` | **3.10×** | NO |
+| 128 | `126.22` | **`54.80`** | `191.61` | **3.50×** (**2.30×** vs. KS) | NO |
+
+### `q -> 1` (BKT / $SU(2)$ Degeneracy) & Root-of-Unity Jordan-Block Stability
+
+- **`q -> 1` (`L=8, chi=4, depth=2`):** All gradients strictly finite down to exact `gamma = 0.0` (`|dE/dgamma|`: `1.94e-1 → 2.71e-2 → 2.77e-3 → 2.77e-4 → 0.00`, `max |grad| = 1.223`).
+- **Root-of-unity (`L=4`):** Although $H(q)$ exhibits severe Jordan-block eigenvector ill-conditioning at $\gamma = \pi/2, \pi/3, \pi/4$ ($\kappa(V) = 8.17\times 10^8, 1.51\times 10^8, 1.65\times 10^8$ vs. `16.2` at $\pi/5$, `9.24` at $\pi/6$, `109` generic), the residual objective avoids inverting $V$ and converges smoothly (`4.65e-08 – 4.30e-07`, `max |grad| = 0.295–0.386`, identical with/without clipping).
+
+---
+
+## 10. Phase 4 — Unified Classical 4-Group Suite & Dense Projector Memory Wall (CPU)
+
+`python benchmarks/bench_classical_suite.py` *(measured on CPU, `PyTorch 2.16.0+cpu`; `emlp`, `e3nn`, `cuequivariance_torch` skipped when not installed locally)*
+
+| Group | $n$ | `k->l` | Basis | Params | Fwd+Bwd (CPU) | Single Basis Mat MB | Equiv Err (`float32`) |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `O(n)` | 3 | `2->2` | 3 | 48 | `0.47 ms` | `0.0003` | `4.77e-07` |
+| `O(n)` | 3 | `4->2` | 15 | 60 | `0.95 ms` | `0.0028` | `1.43e-06` |
+| `O(n)` | 3 | `4->4` | 91 | 364 | `2.56 ms` | `0.0250` | `8.34e-07` |
+| `O(n)` | 6 | `4->2` | 15 | 60 | `0.95 ms` | `0.1780` | `2.09e-06` |
+| `SO(n)` | 3 | `2->1` | 1 | 16 | `0.67 ms` | `0.0001` | `4.77e-07` |
+| `SO(n)` | 3 | `3->2` | 6 | 24 | `1.53 ms` | `0.0009` | `9.54e-07` |
+| `SO(n)` | 4 | `2->2` | 4 | 16 | `0.82 ms` | `0.0010` | `7.15e-07` |
+| `Sp(n)` | 4 | `2->2` | 3 | 48 | `0.83 ms` | `0.0010` | `7.15e-07` |
+| `Sp(n)` | 6 | `2->2` | 3 | 48 | `0.45 ms` | `0.0049` | `7.15e-07` |
+| `Sp(n)` | 6 | `4->2` | 15 | 60 | `2.01 ms` | `0.1780` | `2.38e-06` |
+| `S_n` | 4 | `2->2` | 15 | 240 | `1.30 ms` | `0.0010` | `4.77e-07` |
+| `S_n` | 6 | `2->2` | 15 | 240 | `0.93 ms` | `0.0049` | `9.54e-07` |
+| `S_n` | 8 | `2->1` | 5 | 80 | `1.02 ms` | `0.0020` | `1.91e-06` |
+
+### Analytical Weight-Space Projector Memory Wall (`float32`, $(n^{k+l})^2 \times 4$ bytes)
+
+A dense equivariance solver forming a weight-space constraint/projector matrix of size $(n^{k+l}, n^{k+l})$ hits:
+- `n=3, 4->4` (`k+l=8`): `0.16 GB`
+- `n=3, 5->4` (`k+l=9`, `SO/S_n`): `1.44 GB`
+- `n=4, 4->4` (`k+l=8`): `16.0 GB`
+- `n=4, 5->4` (`k+l=9`, `SO/S_n`): `256.0 GB`
+- `n=6, 4->4` (`k+l=8`): `10.5 TB`
+- `n=8, 4->4` (`k+l=8`): `1.05 PB`
+
+---
+
 ## Reproducing
 
 ```bash
@@ -236,6 +304,8 @@ python benchmarks/bench_matrix_free.py
 python benchmarks/bench_continuum.py
 python benchmarks/bench_tbnn_baselines.py
 python benchmarks/bench_q_discovery.py
+python benchmarks/bench_phase1_nonhermitian.py
+python benchmarks/bench_classical_suite.py
 python benchmarks/bench_molecular_tensors.py
 python benchmarks/bench_real_data.py
 python benchmarks/bench_rmd17.py
