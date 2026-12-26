@@ -363,6 +363,7 @@ class KauffmanBraidReadout(nn.Module):
         q_init_gamma: float = 0.7,
         hidden_dim: int = 32,
         include_writhe_feature: bool = False,
+        include_head: bool = True,
         dtype: torch.dtype = torch.float64,
     ) -> None:
         super().__init__()
@@ -379,10 +380,14 @@ class KauffmanBraidReadout(nn.Module):
         # Default 5 features isolate the pure quantum-braid signal (zero explicit writhe leak into q=1):
         # [Re(raw), Im(raw), Re(V), Im(V), mean_crossings] (+ optional mean_writhe).
         self.in_features = 6 if include_writhe_feature else 5
-        self.head = nn.Sequential(
-            nn.Linear(self.in_features, hidden_dim, dtype=dtype),
-            nn.SiLU(),
-            nn.Linear(hidden_dim, out_dim, dtype=dtype),
+        self.head: Optional[nn.Module] = (
+            nn.Sequential(
+                nn.Linear(self.in_features, hidden_dim, dtype=dtype),
+                nn.SiLU(),
+                nn.Linear(hidden_dim, out_dim, dtype=dtype),
+            )
+            if include_head
+            else None
         )
         self._base_q_mode = "complex" if q_mode in ("fixed_1", "complex") else q_mode
 

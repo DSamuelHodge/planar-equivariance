@@ -333,6 +333,45 @@ A **single learned `q`** (`gamma: 0.6000 → 0.3833`) beats even a **3× hand-pi
 
 ---
 
+## 12. Phase 3 — Structural Biology Pilot (Real Cryo-EM Fibril PDBs & In-Silico RI-Peptide Ranking)
+
+> **Framing Guardrail:** `planar_eq.quantum.bio` is positioned strictly as a **chiral topological ML** readout paired with 3D `SE(3)` geometry (not quantum-anyon biology). Task B peptide rankings are **in-silico hypotheses** requiring downstream MD refinement and wet-lab validation (ThT fluorescence kinetics, cryo-EM, cellular toxicity, BBB permeability).
+
+### Task A — Real Public RCSB Cryo-EM Fibril Polymorphs (19 PDBs, 33 Protofilament Stacks)
+
+`python scripts/fetch_phase3_pdbs.py && python benchmarks/bench_phase3_fibrils.py`
+
+Strict **5-fold PDB-grouped cross-validation** (zero chain leakage across train and test) across:
+- **$\alpha$-synuclein (8 PDBs, 13 stacks):** `6CU7` (rod, `-0.95°/-0.99°`), `6CU8` (twister, `-1.93°/-1.87°`), `6H6B` (`-1.00°/-1.02°`), `6RT0` (`-0.80°`), `6RTB` (`-0.76°/-0.66°`), `6XYO` (`-1.43°`), `6XYP` (`-1.42°`), `6A6B` (`-0.72°`)
+- **Tau (6 PDBs, 9 stacks):** `5O3L` (AD PHF, `-1.20°`), `5O3T` (AD SF, `-1.02°/-1.01°`), `6GX5` (Pick narrow, `-0.71°`), `6NWP` (CTE I, `-1.17°/-1.19°`), `6NWQ` (CTE II, `-0.99°`), `6QJH` (snake, `-1.16°`)
+- **A$\beta$ (5 PDBs, 11 stacks):** `5OQV` (`-1.42°/-1.41°`), `7Q4B` (Type I, `-3.11°/-3.16°`), `7Q4M` (Type II, `-2.92°/-2.88°`), `6W0O` (`-0.84°/-0.81°`), **`6SHS` (meningeal A$\beta$40, `+2.00°` RH!)**
+
+| Model | Task A1: 3-Family Acc (PDB-OOF) | Task A2: Twist MAE (deg/layer) | Learned $\gamma$ |
+| :--- | :---: | :---: | :---: |
+| `SE(3) only` (local geometry, z-scored) | `60.0% ± 29.1%` | `0.702 ± 0.464` | — |
+| `Hybrid + q=1 (frozen)` | `57.1% ± 28.6%` | `0.521 ± 0.385` | — |
+| `Hybrid + q=pi/3 (frozen)` | `60.0% ± 22.9%` | `0.459 ± 0.424` | — |
+| **`Hybrid + q=unit_circle` (learnable)** | **`71.4% ± 23.9%`** | `0.490 ± 0.385` | `0.605` |
+| **`Kauffman only` (`unit_circle`, learnable)** | `60.6% ± 18.9%` | **`0.365 ± 0.498`** | **`0.467`** |
+
+*Note: Raw PDB deposits contain 3–6 rungs (~5–15° total twist), so each protofilament's measured `(twist_deg, rise_angstrom)` is propagated via Rodrigues rotation to a 120-layer (~57 nm) cross-$\beta$ 3-strand column bundle before braid projection. On both synthetic (Phase 2) and real PDBs (Phase 3 Task A2), gradient descent moves $\gamma$ below $\pi/3$ (`0.383` and `0.467`), improving twist accuracy (**1.92× lower MAE** than `SE(3)`-only) and boosting 3-family polymorph accuracy by **+11.4 pp** (`60.0% → 71.4%`).* *(High fold std reflects small dataset size: $N=19$ PDBs / 33 stacks; expanding to larger PDB amyloid cohorts is a natural next step.)*
+
+### Task B — In-Silico $\alpha$-Synuclein `NAC_71-82` RI-Peptide Capping Pilot (`6CU7`)
+
+`python benchmarks/bench_phase3_ri_peptides.py` (real `6CU7` `VAL-THR-GLY-VAL-THR-ALA-VAL-ALA-GLN-LYS-THR-VAL`, rise `4.859 Å`; explicit **in-silico geometric proxy score**, not experimental $\Delta G$)
+
+| Model | Spearman $\rho$ | Pairwise Acc | Top-5 Enrichment |
+| :--- | :---: | :---: | :---: |
+| `SE(3) only` | `+0.973` | `100.0%` | `1.80×` |
+| `Hybrid + q=1 (frozen)` | `+0.978` | `100.0%` | `1.80×` |
+| `Hybrid + q=pi/3 (frozen)` | `+0.977` | `100.0%` | `1.80×` |
+| `Hybrid + q=unit_circle` | `+0.975` | `99.5%` | `1.80×` |
+| `Kauffman only (unit_circle)` | `+0.293` | `55.8%` | `1.20×` |
+
+*Honest negative/scoping finding:* On a single un-extended 12-residue $\beta$-strand pair (~0–1 projected crossings), the geometric proxy is already saturated by local `SE(3)` + sequence hydropathy features (`+0.973`). Chiral Kauffman–Jones braid readouts pay off specifically on **extended, twisted, multi-strand topologies** (Phase 2 Task (b) and Phase 3 Task A), not short uncrossed peptide segments.
+
+---
+
 ## Reproducing
 
 ```bash
@@ -344,6 +383,9 @@ python benchmarks/bench_tbnn_baselines.py
 python benchmarks/bench_q_discovery.py
 python benchmarks/bench_phase1_nonhermitian.py
 python benchmarks/bench_phase2_chiral_knots.py
+python scripts/fetch_phase3_pdbs.py
+python benchmarks/bench_phase3_fibrils.py
+python benchmarks/bench_phase3_ri_peptides.py
 python benchmarks/bench_classical_suite.py
 python benchmarks/bench_molecular_tensors.py
 python benchmarks/bench_real_data.py

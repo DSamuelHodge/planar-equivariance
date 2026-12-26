@@ -1,5 +1,14 @@
 """Track 2: Complex-q differentiable symmetry discovery & U_q(sl_2) braided-planar layers."""
 
+from planar_eq.quantum.bio import (
+    HybridSE3KauffmanNet,
+    ParsedChain,
+    ProtofilamentSample,
+    extend_helical_bundle,
+    extract_protofilament_stacks,
+    extract_se3_protofilament_features,
+    parse_pdb_ca_chains,
+)
 from planar_eq.quantum.layers import (
     BASIS_2_TO_2,
     BASIS_4_TO_2,
@@ -49,9 +58,12 @@ __all__ = [
     "CATALAN_2_TO_2",
     "CATALAN_4_TO_2",
     "BraidedFactorization",
+    "HybridSE3KauffmanNet",
     "KauffmanBraidReadout",
     "MPSQuantumPlanarVQE",
+    "ParsedChain",
     "ProjectedBraid",
+    "ProtofilamentSample",
     "QuantumPlanarDiagram",
     "QuantumPlanarLinear",
     "QuantumPlanarNet",
@@ -71,8 +83,12 @@ __all__ = [
     "compute_mps_eigenvalue_residual",
     "encode_bundle_pool_braids",
     "encode_curve_pool_braids",
+    "extend_helical_bundle",
+    "extract_protofilament_stacks",
+    "extract_se3_protofilament_features",
     "fibonacci_sphere",
     "kauffman_quantum_trace",
+    "parse_pdb_ca_chains",
     "project_bundle_to_braid",
     "project_curve_to_braid",
     "quantum_planar_mult",

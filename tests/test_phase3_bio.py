@@ -1,0 +1,80 @@
+"""Unit tests for Phase 3: pure-Python PDB parser, protofilament twist extractor & HybridSE3KauffmanNet."""
+
+from pathlib import Path
+
+import pytest
+import torch
+
+from planar_eq.quantum import (
+    HybridSE3KauffmanNet,
+    encode_bundle_pool_braids,
+    extend_helical_bundle,
+    extract_protofilament_stacks,
+    extract_se3_protofilament_features,
+    fibonacci_sphere,
+    parse_pdb_ca_chains,
+)
+
+
+def _write_synthetic_amyloid_pdb(path: Path, twist_deg: float = -2.0, rise: float = 4.8, num_rungs: int = 5) -> None:
+    """Write a minimal valid 5-rung twisted amyloid PDB file with 2 side-by-side protofilaments."""
+    import math
+
+    lines = []
+    atom_id = 1
+    theta_rad = math.radians(twist_deg)
+    base_pts = [
+        (0.0, 0.0), (3.8, 0.0), (7.2, 1.2), (9.5, 4.0), (7.0, 6.8), (3.2, 6.5), (0.0, 4.2), (-2.5, 2.0)
+    ]
+    for pf, x_shift in enumerate((0.0, 26.0)):
+        for r in range(num_rungs):
+            chain_id = chr(ord("A") + pf * num_rungs + r)
+            ang = r * theta_rad
+            ca, sa = math.cos(ang), math.sin(ang)
+            z = r * rise
+            for res_i, (bx, by) in enumerate(base_pts, start=1):
+                rx = x_shift + ca * bx - sa * by
+                ry = sa * bx + ca * by
+                lines.append(
+                    f"ATOM  {atom_id:5d}  CA  ALA {chain_id}{res_i:4d}    {rx:8.3f}{ry:8.3f}{z:8.3f}  1.00 20.00           C\n"
+                )
+                atom_id += 1
+    path.write_text("".join(lines), encoding="utf-8")
+
+
+def test_parse_and_extract_protofilament_twist_and_handedness(tmp_path):
+    pdb_lh = tmp_path / "lh.pdb"
+    _write_synthetic_amyloid_pdb(pdb_lh, twist_deg=-2.25, rise=4.80, num_rungs=5)
+    chains_lh = parse_pdb_ca_chains(pdb_lh)
+    assert len(chains_lh) == 10
+    stacks_lh = extract_protofilament_stacks(chains_lh, "SYN_LH", "alpha_syn", "test")
+    assert len(stacks_lh) == 2
+    for s in stacks_lh:
+        assert s.handedness == -1
+        assert abs(s.twist_deg - (-2.25)) < 0.05
+        assert abs(s.rise_angstrom - 4.80) < 0.05
+
+    pdb_rh = tmp_path / "rh.pdb"
+    _write_synthetic_amyloid_pdb(pdb_rh, twist_deg=+2.00, rise=4.83, num_rungs=5)
+    stacks_rh = extract_protofilament_stacks(parse_pdb_ca_chains(pdb_rh), "SYN_RH", "abeta", "test")
+    assert len(stacks_rh) == 2
+    for s in stacks_rh:
+        assert s.handedness == +1
+        assert abs(s.twist_deg - (+2.00)) < 0.05
+
+
+@pytest.mark.parametrize("mode", ["hybrid", "se3_only", "kauffman_only"])
+def test_hybrid_se3_kauffman_net_forward_and_backward(tmp_path, mode):
+    pdb_p = tmp_path / "lh.pdb"
+    _write_synthetic_amyloid_pdb(pdb_p, twist_deg=-2.5, rise=4.8, num_rungs=5)
+    stacks = extract_protofilament_stacks(parse_pdb_ca_chains(pdb_p), "SYN", "tau", "test")
+    dirs = fibonacci_sphere(8)
+    se3_feats = torch.stack([extract_se3_protofilament_features(s.coords_stack) for s in stacks], dim=0)
+    braids = [encode_bundle_pool_braids(extend_helical_bundle(s, num_layers=100)[:, ::5, :], dirs) for s in stacks]
+
+    net = HybridSE3KauffmanNet(se3_dim=se3_feats.shape[-1], out_dim=3, mode=mode, num_strands=3, q_mode="unit_circle")
+    out = net(se3_feats, braids)
+    assert out.shape == (2, 3)
+    loss = out.pow(2).sum()
+    loss.backward()
+    assert all(p.grad is not None and torch.isfinite(p.grad).all() for p in net.parameters())

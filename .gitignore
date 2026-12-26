@@ -10,3 +10,4 @@ node_modules/
 *.pt2
 *.onnx
 .DS_Store
+benchmarks/data/pdbs/

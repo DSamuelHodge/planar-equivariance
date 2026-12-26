@@ -1,0 +1,46 @@
+{
+  "pdb_id": "6CU7",
+  "segment": "NAC_71-82",
+  "residues": [
+    "VAL",
+    "THR",
+    "GLY",
+    "VAL",
+    "THR",
+    "ALA",
+    "VAL",
+    "ALA",
+    "GLN",
+    "LYS",
+    "THR",
+    "VAL"
+  ],
+  "scoring_disclaimer": "Explicit in-silico geometric proxy score (not experimental delta-G).",
+  "results": {
+    "SE(3) only": {
+      "spearman": 0.9731682146542826,
+      "pairwise_acc": 1.0,
+      "top5_enrichment": 1.8
+    },
+    "Hybrid + q=1 (frozen)": {
+      "spearman": 0.9779841761265908,
+      "pairwise_acc": 1.0,
+      "top5_enrichment": 1.8
+    },
+    "Hybrid + q=pi/3 (frozen)": {
+      "spearman": 0.9766081871345028,
+      "pairwise_acc": 1.0,
+      "top5_enrichment": 1.8
+    },
+    "Hybrid + q=unit_circle": {
+      "spearman": 0.9745442036463707,
+      "pairwise_acc": 0.9951690821256038,
+      "top5_enrichment": 1.8
+    },
+    "Kauffman only (unit_circle)": {
+      "spearman": 0.2934296525627795,
+      "pairwise_acc": 0.5579710144927535,
+      "top5_enrichment": 1.2000000000000002
+    }
+  }
+}
