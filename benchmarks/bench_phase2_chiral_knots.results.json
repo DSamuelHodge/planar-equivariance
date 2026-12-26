@@ -1,0 +1,82 @@
+{
+  "num_projections": 16,
+  "mirror_error": 7.200419022730857e-16,
+  "task_a_trefoil": {
+    "Kauffman q=unit_circle": {
+      "mean_acc": 1.0,
+      "std_acc": 0.0
+    },
+    "Kauffman q=complex": {
+      "mean_acc": 1.0,
+      "std_acc": 0.0
+    },
+    "Kauffman q=fixed_pi3": {
+      "mean_acc": 1.0,
+      "std_acc": 0.0
+    },
+    "Kauffman q=fixed_1": {
+      "mean_acc": 0.5625,
+      "std_acc": 0.0
+    },
+    "Local O(3) GNN": {
+      "mean_acc": 0.3229166666666667,
+      "std_acc": 0.01473139127471974
+    },
+    "Local SE(3) GNN": {
+      "mean_acc": 0.5208333333333334,
+      "std_acc": 0.01473139127471974
+    }
+  },
+  "task_b_bundle_twist": {
+    "Kauffman q=unit_circle": {
+      "mean_r2": 0.9859903516977161,
+      "std_r2": 0.005716251983247545
+    },
+    "Kauffman q=complex": {
+      "mean_r2": 0.9864129779512529,
+      "std_r2": 0.002380562122538266
+    },
+    "Kauffman q=fixed_pi3": {
+      "mean_r2": 0.04209653820807276,
+      "std_r2": 0.03869560312679697
+    },
+    "Kauffman q=fixed_1": {
+      "mean_r2": -0.039420256760966575,
+      "std_r2": 0.02359094619136016
+    },
+    "Local O(3) GNN": {
+      "mean_r2": -0.08557710228847241,
+      "std_r2": 0.15302962468856549
+    },
+    "Local SE(3) GNN": {
+      "mean_r2": -0.265669586545982,
+      "std_r2": 0.00883460782237149
+    }
+  },
+  "task_c_knot_unknot": {
+    "Kauffman q=unit_circle": {
+      "mean_acc": 1.0,
+      "std_acc": 0.0
+    },
+    "Kauffman q=complex": {
+      "mean_acc": 1.0,
+      "std_acc": 0.0
+    },
+    "Kauffman q=fixed_pi3": {
+      "mean_acc": 1.0,
+      "std_acc": 0.0
+    },
+    "Kauffman q=fixed_1": {
+      "mean_acc": 1.0,
+      "std_acc": 0.0
+    },
+    "Local O(3) GNN": {
+      "mean_acc": 1.0,
+      "std_acc": 0.0
+    },
+    "Local SE(3) GNN": {
+      "mean_acc": 1.0,
+      "std_acc": 0.0
+    }
+  }
+}
