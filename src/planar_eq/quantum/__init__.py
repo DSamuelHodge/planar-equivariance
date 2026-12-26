@@ -10,6 +10,15 @@ from planar_eq.quantum.bio import (
     extract_se3_protofilament_features,
     parse_pdb_ca_chains,
 )
+from planar_eq.quantum.flow_guidance import (
+    SMCSteeringResult,
+    TopoAdaLNConditioner,
+    TopoConditionedFlowNet,
+    flow_matching_loss,
+    make_kauffman_curve_readout,
+    sample_cfg,
+    sample_smc_steered,
+)
 from planar_eq.quantum.layers import (
     BASIS_2_TO_2,
     BASIS_4_TO_2,
@@ -86,13 +95,21 @@ __all__ = [
     "encode_curve_pool_braids",
     "extend_helical_bundle",
     "extract_protofilament_stacks",
+    "extract_se3_bundle_features",
     "extract_se3_protofilament_features",
     "fibonacci_sphere",
+    "flow_matching_loss",
     "kauffman_quantum_trace",
+    "make_kauffman_curve_readout",
     "parse_pdb_ca_chains",
     "project_bundle_to_braid",
     "project_curve_to_braid",
     "quantum_planar_mult",
     "right_handed_frame",
     "safe_svd",
+    "sample_cfg",
+    "sample_smc_steered",
+    "SMCSteeringResult",
+    "TopoAdaLNConditioner",
+    "TopoConditionedFlowNet",
 ]

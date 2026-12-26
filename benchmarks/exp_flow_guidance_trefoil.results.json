@@ -1,0 +1,26 @@
+{
+  "unconditional": {
+    "mean_topo_mse": 1.530995149165392,
+    "chirality_acc": 0.625,
+    "mean_kabsch_rmse": 0.7014459483325481
+  },
+  "cfg_2.0": {
+    "mean_topo_mse": 0.10288777865935117,
+    "chirality_acc": 1.0,
+    "mean_kabsch_rmse": 0.345106553286314
+  },
+  "smc_heuristic": {
+    "mean_topo_mse": 0.01036798080895096,
+    "chirality_acc": 1.0,
+    "mean_kabsch_rmse": 0.31705256551504135,
+    "mean_resamples": 0.0,
+    "mean_ess": 11.826542353630066
+  },
+  "smc_exact_drift": {
+    "mean_topo_mse": 0.01036798080895096,
+    "chirality_acc": 1.0,
+    "mean_kabsch_rmse": 0.31649979017674923,
+    "mean_resamples": 0.0,
+    "mean_ess": 11.827918863296508
+  }
+}
