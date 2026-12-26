@@ -52,7 +52,13 @@ class TopoAdaLNConditioner(nn.Module):
     DiT, SE(3)-Transformer) to inject `KauffmanBraidReadout` embeddings with CFG.
     """
 
-    def __init__(self, topo_dim: int, cond_dim: int, cfg_drop_prob: float = 0.1) -> None:
+    def __init__(
+        self,
+        topo_dim: int,
+        cond_dim: int,
+        cfg_drop_prob: float = 0.1,
+        zero_init: bool = False,
+    ) -> None:
         super().__init__()
         if topo_dim < 1 or cond_dim < 2:
             raise ValueError(f"topo_dim ({topo_dim}) >= 1 and cond_dim ({cond_dim}) >= 2 required.")
@@ -62,6 +68,7 @@ class TopoAdaLNConditioner(nn.Module):
         self.topo_dim = topo_dim
         self.cond_dim = cond_dim
         self.cfg_drop_prob = cfg_drop_prob
+        self.zero_init = zero_init
 
         self.time_mlp = nn.Sequential(
             nn.Linear(cond_dim, cond_dim),
@@ -75,6 +82,10 @@ class TopoAdaLNConditioner(nn.Module):
             nn.Linear(cond_dim, cond_dim),
         )
         self.null_topo_emb = nn.Parameter(torch.zeros(1, cond_dim))
+        if zero_init:
+            # ControlNet-style: pretrained denoiser conditioning is bit-for-bit unchanged at step 0
+            nn.init.zeros_(self.topo_mlp[-1].weight)
+            nn.init.zeros_(self.topo_mlp[-1].bias)
 
     def forward(
         self,
