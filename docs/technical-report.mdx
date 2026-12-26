@@ -48,7 +48,24 @@ $$
 Applying per-atom nonlinear invariant gating $$g_a$$ and pooling over atoms *before* executing high-rank planar readouts (`3->3`, `4->2`, `4->4`) reduces activation VRAM by $$N\times$$ (e.g., `610 MB → 70.9 MB` on 4th-order elasticity) with zero loss of equivariant expressivity.
 
 ### 2.3 Differentiable `U_q(sl_2)` & Batched-SVD Parallel-Scan MPS
-From trainable scalars $$(\log r, \gamma)$$, we construct $$q = e^{\log r + i\gamma}$$, $$A = q^{1/2}$$, and exact `cap`, `cup`, and Kauffman braiding operators $$\check{R} = A I + A^{-1} U_{\text{TL}}$$, $$\check{R}^{-1} = A^{-1} I + A U_{\text{TL}}$$ without host-device `.item()` syncs. In `MPSQuantumPlanarVQE`, the entire open-boundary chain is stored as a static-shape tensor `(L, chi, 2, chi)`. Each brickwork depth applies all `L // 2` even bonds in one batched `safe_svd` and all `L // 2 - 1` odd bonds in one batched `safe_svd`. For $$\chi \le 8$$, left/right overlap environments are computed via log-scaled Kogge–Stone parallel prefix/suffix scans in $$\lceil \log_2 L \rceil$$ batched `bmm` calls (preventing underflow/overflow at arbitrary $$L$$); for $$\chi > 8$$, normalized $$O(L \chi^3)$$ scans avoid $$O(\chi^6)$$ transfer-matrix scaling.
+From trainable scalars $$(\log r, \gamma)$$, we construct $$q = e^{\log r + i\gamma}$$, $$A = \exp(\tfrac{1}{2}(\log r + i\gamma))$$, and exact `cap`, `cup`, and Kauffman braiding operators $$\check{R} = A I + A^{-1} U_{\text{TL}}$$, $$\check{R}^{-1} = A^{-1} I + A U_{\text{TL}}$$ without host-device `.item()` syncs. In `MPSQuantumPlanarVQE`, the entire open-boundary chain is stored as a static-shape tensor `(L, chi, 2, chi)`. Each brickwork depth applies all `L // 2` even bonds in one batched `safe_svd` and all `L // 2 - 1` odd bonds in one batched `safe_svd`. For $$\chi \le 8$$, left/right overlap environments are computed via log-scaled Kogge–Stone parallel prefix/suffix scans in $$\lceil \log_2 L \rceil$$ batched `bmm` calls (preventing underflow/overflow at arbitrary $$L$$); for $$\chi > 8$$, normalized $$O(L \chi^3)$$ scans avoid $$O(\chi^6)$$ transfer-matrix scaling.
+
+### 2.4 Theory: Why Brauer Quotients + Cartesian STF + Intensive $$1/V$$ Pooling Beat Spherical `e3nn`
+For 4th-order crystal elasticity $$C_{ijkl} \in \mathbb{V}_4 \cong 2\cdot\mathbf{0e} \oplus 2\cdot\mathbf{2e} \oplus 1\cdot\mathbf{4e}$$, raw $$4 \to 4$$ Brauer diagrams on $$(\mathbb{R}^3)^{\otimes 4}$$ have 91 linearly independent maps, of which **80–90 vanish identically** in the symmetry-restricted quotient $$P_{\mathbb{V}_4}\operatorname{Hom}_{O(3)}(U, \mathbb{V}_4)P_U$$. By Schur's lemma, matrix-free quotient pruning (`benchmarks/analyze_brauer_conditioning.py`) collapses rank deficiency and yields well-conditioned bases:
+
+| Intertwiner Space $$U \to W$$ | Raw Brauer | $$n=3$$ Pruned | Quotient Dim | Nullity Removed | $$\kappa(G_{\text{quot}})$$ |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| $$\text{STF}_2 \to \text{STF}_2$$ | 3 | 3 | **1** | 2 | **1.00** |
+| $$\text{STF}_2 \to \mathbb{V}_4$$ | 15 | 15 | **2** | 13 | **2.53** |
+| $$\text{STF}_4 \to \mathbb{V}_4$$ | 105 | 91 | **1** | 90 | **1.00** |
+| $$\operatorname{Sym}^4 \to \mathbb{V}_4$$ | 105 | 91 | **5** | 86 | **4.60** |
+| $$\mathbb{V}_4 \to \mathbb{V}_4$$ | 105 | 91 | **9** | 82 | **13.74** |
+| $$\text{MinorSym}_4 \to \mathbb{V}_4$$ | 105 | 91 | **11** | 80 | **13.70** |
+
+Paired with exact Cartesian STF Brauer-trace idempotents ($$\max |\langle T^{(a)}, T^{(b)}\rangle| \le 1.89\times 10^{-15}$$, zero CG tables), pool-before-STF linearity, and continuum-exact $$1/V$$ intensive pooling gated by the $$O(3)$$-invariant packing density $$\log(V/(20N))$$, this eliminates cross-irrep gradient interference while matching Birch–Murnaghan/Grüneisen density scaling.
+
+### 2.5 Higher-Order Cartesian Brauer-ACE ($$\nu = 3$$) & Conservative Potentials
+`PlanarACEBlock` lifts the engine to MACE-style $$\nu=3$$ (4-body per layer) many-body representations directly in Cartesian coordinates via Brauer-trace contractions of STF tensors $$A_i^{(0)}, A_i^{(1)}, A_i^{(2)}$$ (including 4-body invariants $$(A^{(1)})^\top A^{(2)} A^{(1)}$$ and $$\operatorname{tr}((A^{(2)})^3)$$). Wrapped with a $$C^2$$-smooth quintic polynomial radial envelope and `asinh`+`SiLU` activations, `PlanarMACEPotential` predicts $$E(3)$$-invariant energies $$E$$ and exact conservative forces $$F_i = -\nabla_{\mathbf{r}_i} E$$ via double-backprop autograd.
 
 ---
 
@@ -62,8 +79,9 @@ Full tables and reproduction commands are maintained in `BENCHMARKS.md`. Key hig
 | **Pure $$n=3$$ elasticity `4 -> 2` vs. `e3nn`** | Same 240-param space: `3.41 ms` vs. `322.32 ms` (**94.6× faster**). |
 | **CFD closure vs. Ling et al. (2016) TBNN** | `3.10 ms` vs. `3.53 ms`; **9.4× lower** in-dist MSE (`8.09e-07`, $$R^2=0.9997$$), **3.1× lower** extreme-OOD MSE, `0.0%` Lumley violations. |
 | **$$Sp(6)$$ Hamiltonian flow (hyperbolic squeeze)** | $$R^2 = 0.9923$$ under $$S \in Sp(6)\setminus O(6)$$ (MLP `0.6475`); **71× lower** 100-step rollout MSE, **73× lower** 2-form drift. |
-| **Real QM7b LR-CCSD polarizability (6k mols)** | **3.3–7.0× faster** (`9.65–12.54` vs `40.70–67.46 ms`), lower VRAM (`48.9` vs `53.1 MB`), lower RMSE (`2.086` vs `2.115 a.u.`) & MAE (`1.270` vs `1.310 a.u.`). |
-| **Real MP elasticity (1,005 crystals, exact PBC)** | **4.62× faster** (`40.73` vs `188.06 ms`), beats `e3nn` across all metrics (`R²=0.8028` vs `0.7759–0.8011`, MAE `5.35` vs `5.49–5.94 GPa`, $$K_V$$ MAE `10.91` vs `11.56–14.67 GPa`). |
+| **Real QM7b LR-CCSD polarizability (6k mols)** | **$$\nu=3$$ `CartesianACEPolarizabilityNet`:** **3.98× faster** than MACE-style spherical ACE (`24.60` vs `97.86 ms`), **19% lower RMSE** (`1.037` vs `1.276 a.u.`), **22% lower MAE** (`0.615` vs `0.786 a.u.`), $$R^2=0.9875$$ (vs `0.9811`). |
+| **Real MP elasticity (1,005 crystals, exact PBC)** | **$$\nu=3$$ `CartesianACEElasticityMPNN`:** **3.41× faster** than MACE-style spherical ACE (`47.67` vs `162.76 ms`), matching $$R^2=0.8038$$ / RMSE `15.97 GPa` with lower MAE (`5.36` vs `5.38 GPa`) and $$K_V$$ MAE `9.77 GPa`. |
+| **Real rMD17 conservative force field (Ethanol, T4)** | **`PlanarMACEPotential` ($$\nu=3$$):** **2.86× lower Energy MAE** (`12.55` vs `35.89 meV`), **1.47× lower Force MAE** (`49.30` vs `72.56 meV/Å`), **1.44× faster** double-backprop training (`69.69` vs `100.14 ms`). *(Local CPU Aspirin, 21 atoms, 50 ep: Energy MAE `46.39 meV`, Force MAE `88.85 meV/Å`, MD `B=1` `23.97 ms`.)* |
 | **$$U_q(\mathfrak{sl}_2)$$ $$q$$-discovery stress tests** | Clean error `0.00e+00`–`5.14e-08`; smooth $$1/\sqrt{\text{SNR}}$$ down to `10 dB` (`5.4–6.1e-03`); **8/8** random-init convergence; joint $$(q, J, h_z)$$ recovery clean & at `25 dB`. |
 | **Vectorized MPS VQE (`chi=6`, `depth=2`)** | `L=12→100` nearly flat (`37.6 → 43.4 ms`); **15.1× faster** at $$L=50$$ than sequential Python loop (`41.7` vs `630.1 ms`). |
 

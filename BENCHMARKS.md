@@ -143,27 +143,59 @@ Zero Python loops over $L$ (batched brickwork `safe_svd` + $O(\log_2 L)$ log-sca
 
 ---
 
-## 7. Real-Data Chemistry & Materials Benchmarks vs. `e3nn`
+## 7. Real-Data Chemistry & Materials Benchmarks vs. `e3nn` & MACE-Style $\nu=3$ ACE
 
-`python benchmarks/bench_real_data.py` — public quantum-chemistry & DFT crystal datasets (identical quadratic RBF, cosine cutoff, and neighbor graphs for both models).
+`python benchmarks/bench_real_data.py` — public quantum-chemistry & DFT crystal datasets (identical quadratic RBF, cosine cutoff, and neighbor graphs for all models).
 
 ### Real Dataset 1 — QM7b LR-CCSD Polarizability (Wilkins et al., *PNAS* 2019; 6,000 molecules, `5k` train / `1k` test)
 
 | Model | Params | Fwd+Bwd (T4) | Peak VRAM | Full $\alpha$ RMSE (a.u.) | Full $\alpha$ MAE (a.u.) | $R^2$ | Iso MAE | Aniso MAE | $O(3)$ Err |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **`planar-equivariance` (`CartesianPolarizabilityNet`)** | 5,147 | **`9.65 ms` (7.0×)** | **`48.9 MB`** | **`2.086`** | **`1.270`** | **`0.9496`** | **`1.505`** | `1.081` | `4.58e-05` |
-| `e3nn` (`Spherical PolarizabilityNet`) | 3,962 | `67.46 ms` | `53.1 MB` | `2.115` | `1.310` | `0.9482` | `1.758` | **`1.043`** | `6.10e-05` |
+| `planar-equivariance` (`CartesianPolarizabilityNet`) | 5,147 | **`9.63 ms`** | **`48.9 MB`** | `1.988` | `1.189` | `0.9542` | `1.391` | `1.025` | `5.34e-05` |
+| `e3nn` (`Spherical PolarizabilityNet`) | 3,962 | `58.66 ms` | `53.2 MB` | `1.940` | `1.179` | `0.9564` | `1.490` | `0.979` | `4.58e-05` |
+| **`planar-equivariance` (`CartesianACEPolarizabilityNet`, $\nu=3$)** | 11,055 | **`24.60 ms` (3.98×)** | `79.1 MB` | **`1.037`** | **`0.615`** | **`0.9875`** | **`0.632`** | **`0.556`** | `3.81e-05` |
+| `MACE-style Spherical ACE` ($\nu=3$, `e3nn`) | 7,803 | `97.86 ms` | `61.7 MB` | `1.276` | `0.786` | `0.9811` | `0.704` | `0.725` | `4.58e-05` |
 
 ### Real Dataset 2 — Materials Project Elasticity (de Jong et al., *Sci. Data* 2015; 1,005 crystals $\le 20$ sites, 63 elements, exact PBC)
 
 | Model | Params | Fwd+Bwd (T4) | Peak VRAM | $C_{ijkl}$ MAE (GPa) | $C_{ijkl}$ RMSE (GPa) | $R^2$ | Voigt $K_V$ MAE (GPa) | $O(3)$ Err |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **`planar-equivariance` (`CartesianElasticityMPNN`, Dir A+B+C)** | 7,405 | **`40.73 ms` (4.62×)** | `55.2 MB` | **`5.35`** | **`16.01`** | **`0.8028`** | **`10.91`** | `5.19e-04` |
-| `planar-equivariance` (`CartesianElasticityMPNN`, Dir A+B, $1/N$) | 7,373 | **`29.67 ms` (6.15×)** | `55.1 MB` | `5.64` | `16.49` | `0.7907` | `11.86` | `3.66e-04` |
-| `e3nn` (`Periodic Spherical ElasticityMPNN`, fair $1/V$ pooling) | 5,656 | `188.06 ms` | `51.9 MB` | `5.94` | `17.07` | `0.7759` | `14.67` | `2.44e-04` |
-| `e3nn` (`Periodic Spherical ElasticityMPNN`, $1/N$ baseline) | 5,656 | `133.36–182.37 ms` | **`51.3 MB`** | `5.49–5.67` | `16.08–16.31` | `0.7952–0.8011` | `11.56–12.17` | `2.44e-04` |
+| `planar-equivariance` (`CartesianElasticityMPNN`, Dir A+B+C) | 7,405 | **`29.83 ms` (4.33×)** | `55.2 MB` | `5.39` | `16.16` | `0.7991` | `10.89` | `3.36e-04` |
+| `e3nn` (`Periodic Spherical ElasticityMPNN`, fair $1/V$) | 5,656 | `129.31 ms` | **`51.5 MB`** | `6.00` | `17.83` | `0.7554` | `14.72` | `3.66e-04` |
+| **`planar-equivariance` (`CartesianACEElasticityMPNN`, $\nu=3$)** | 12,970 | **`47.67 ms` (3.41×)** | `63.1 MB` | **`5.36`** | **`15.97`** | **`0.8038`** | `9.77` | `3.66e-04` |
+| `MACE-style Spherical ACE` ($\nu=3$, `e3nn`, fair $1/V$ + gate) | 11,354 | `162.76 ms` | `60.2 MB` | `5.38` | **`15.97`** | **`0.8038`** | **`9.55`** | `1.53e-04` |
 
-> **Result:** Combining **symmetry-restricted Brauer-quotient pruning** (`91 -> 1 + 11` exact Voigt diagrams, `15 -> 2` quadrupolar diagrams), **exact Cartesian STF Brauer-trace idempotents** (`0e ⊥ 2e ⊥ 4e`), and **continuum-exact $1/V$ intensive pooling** enables `CartesianElasticityMPNN` to beat `e3nn` on **every accuracy and speed metric** on **both** real datasets (QM7b LR-CCSD polarizability and Materials Project 4th-order elasticity), while running **4.6×–7.0× faster** on Tesla T4.
+### Brauer-Quotient Gram-Matrix Conditioning (`benchmarks/analyze_brauer_conditioning.py`, $O(3)$)
+
+| Intertwiner Space $U \to W$ | Raw Brauer | $n=3$ Pruned | Exact Quotient Dim | Nullity Removed | $\kappa(G_{\text{quot}})$ |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| $\text{STF}_2 \to \text{STF}_2$ | 3 | 3 | **1** | 2 | **1.00** |
+| $\text{STF}_2 \to \mathbb{V}_4$ | 15 | 15 | **2** | 13 | **2.53** |
+| $\text{STF}_4 \to \mathbb{V}_4$ | 105 | 91 | **1** | 90 | **1.00** |
+| $\operatorname{Sym}^4 \to \mathbb{V}_4$ | 105 | 91 | **5** | 86 | **4.60** |
+| $\mathbb{V}_4 \to \mathbb{V}_4$ | 105 | 91 | **9** | 82 | **13.74** |
+| $\text{MinorSym}_4 \to \mathbb{V}_4$ | 105 | 91 | **11** | 80 | **13.70** |
+
+---
+
+## 8. Conservative Interatomic Potentials on Revised MD17 (rMD17)
+
+`python benchmarks/bench_rmd17.py` — Official rMD17 Split 01 (Christensen & von Lilienfeld 2020; `1,000` train / `1,000` test, 50 epochs, batch size `32`, exact double-backprop conservative forces $F_i = -\nabla_{\mathbf{r}_i} E$):
+
+### Ethanol (`9` atoms, NVIDIA Tesla T4 GPU)
+
+| Model | Params | Train Step (T4) | MD `B=1` (T4) | Peak VRAM | Energy MAE (meV) | Force MAE (meV/Å) | $O(3)$ Force Err | Net Force |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **`planar-equivariance` (`PlanarMACEPotential`, $\nu=3$)** | 23,081 | **`69.69 ms` (1.44×)** | **`27.81 ms`** | `27.4 MB` | **`12.55`** | **`49.30`** | `1.01e-02` | `7.15e-04` |
+| `MACE-style Spherical Potential` ($\nu=3$, `e3nn`) | 17,913 | `100.14 ms` | `30.05 ms` | **`25.6 MB`** | `35.89` | `72.56` | `1.05e-02` | `6.56e-04` |
+
+### Aspirin (`21` atoms, Local CPU Run — `PyTorch 2.16.0+cpu`, 50 epochs)
+
+| Model | Params | Train Step (CPU) | MD `B=1` (CPU) | Energy MAE (meV) | Force MAE (meV/Å) | $O(3)$ Force Err | Net Force |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **`planar-equivariance` (`PlanarMACEPotential`, $\nu=3$)** | 23,081 | `177.54 ms` | `23.97 ms` | **`46.39`** | **`88.85`** | `2.65e-02` | `2.00e-03` |
+
+*(Note: Aspirin was run locally on CPU without `e3nn` installed; T4 GPU head-to-head run pending.)*
 
 ---
 
@@ -171,6 +203,7 @@ Zero Python loops over $L$ (batched brickwork `safe_svd` + $O(\log_2 L)$ log-sca
 
 ```bash
 pytest -v
+python benchmarks/analyze_brauer_conditioning.py
 python benchmarks/bench_matrix_free.py
 python benchmarks/bench_continuum.py
 python benchmarks/bench_tbnn_baselines.py
@@ -178,4 +211,5 @@ python benchmarks/bench_symplectic.py
 python benchmarks/bench_q_discovery.py
 python benchmarks/bench_molecular_tensors.py
 python benchmarks/bench_real_data.py
+python benchmarks/bench_rmd17.py
 ```
