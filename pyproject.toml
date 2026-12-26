@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "planar-equivariance"
-version = "0.2.0"
+version = "0.3.0"
 description = "Matrix-free equivariant tensor engine for O(n), SO(n), Sp(n), and S_n using Pearce-Crump diagrammatic factorization, plus differentiable U_q(sl_2) quantum symmetry layers."
 readme = "README.md"
 requires-python = ">=3.10"
