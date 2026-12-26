@@ -310,6 +310,22 @@ A dense equivariance solver forming a weight-space constraint/projector matrix o
 | Local $O(3)$ GNN | `32.3% ± 1.5%` | `-0.086 ± 0.153` | `100.0% ± 0.0%` |
 | Local $SE(3)$ GNN | `52.1% ± 1.5%` | `-0.266 ± 0.009` | `100.0% ± 0.0%` |
 
+### Reviewer-Proofed Baselines (z-scored, 3 seeds)
+
+Baseline design details (for reproducibility):
+- **`Local O(3)`**: curve/bundle edge-local mean & std of bond length $\|d_i\|$, consecutive cosines $\hat{d}_i \cdot \hat{d}_{i+1}$ and $\hat{d}_{i+1} \cdot \hat{d}_{i+2}$ (6 features, strictly reflection-invariant; no global cutoff radius, backbone-sequential edges).
+- **`Local SE(3)`**: adds mean & std of local signed scalar triple product $(\hat{d}_i \times \hat{d}_{i+1}) \cdot \hat{d}_{i+2}$ (8 features, chiral pseudoscalar). Note why local `SE(3)` struggles even **after z-scoring** (train-set mean/std): under 3D coordinate noise (`0.03–0.04`, ~10% of bundle step length `0.31`), step-level triple products fluctuate strongly (`tau.std = 0.092` vs. `|mean| = 0.002`, Pearson `r = -0.429` on bundle twist and `+0.217` on trefoil chirality), whereas the global braid trace averages out local noise topologically.
+- **`Multi-q frozen (3x)`**: concatenates `KauffmanBraidReadout` features at **3 fixed angles** $\gamma \in \{\pi/6, \pi/3, \pi/2\}$ (13 features total, 2.6× wider than a single learned $q$).
+
+| Baseline (z-scored) | Task (a) Trefoil $3_1$ vs $\overline{3_1}$ | Task (b) 3-Strand Twist $R^2$ |
+| :--- | :---: | :---: |
+| `Local O(3)` (z-scored, 6 feats) | `26.0% ± 3.9%` | `-7.040 ± 1.029` |
+| `Local SE(3)` (z-scored, 8 feats) | `47.9% ± 2.9%` | `-0.776 ± 0.078` |
+| `Multi-q frozen (3x)` ($\pi/6, \pi/3, \pi/2$, 13 feats) | `100.0% ± 0.0%` | `0.798 ± 0.022` |
+| **`KauffmanBraidReadout` (1 learned `q`, 5 feats)** | **`100.0% ± 0.0%`** | **`0.986 ± 0.006`** |
+
+A **single learned `q`** (`gamma: 0.6000 → 0.3833`) beats even a **3× hand-picked frozen grid** (`+0.188 R²` with 2.6× fewer features) by tuning the topological Nyquist frequency below $\pi/6 \approx 0.5236$.
+
 **Go/No-Go Signal — PASS (proceed to Phase 3):**
 - **Task (a):** Every chiral $q \neq 1$ model hits `100%`, while $q = 1$ (`56.2%`), local $O(3)$ (`32.3%`), and local $SE(3)$ (`52.1%`) collapse near chance.
 - **Task (b):** Learnable $q$ achieves **`R² = 0.986`** vs. frozen root-of-unity $q = e^{i\pi/3}$ (`0.042`, where periodicity wraps around across twist $[-2.5\pi, +2.5\pi]$), frozen $q=1$ (`-0.039`), and local $O(3)/SE(3)$ GNNs (`-0.086 / -0.266`). Gradient descent moved `gamma` from `0.6000` down to **`0.3833`** (away from low-order roots of unity $\pi/3 \approx 1.0472$, $\pi/5 \approx 0.6283$, train MSE `0.0063`) so the Kauffman–Jones phase unwinds injectively across the full twist range.
