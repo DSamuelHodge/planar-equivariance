@@ -30,6 +30,8 @@ import torch.nn as nn
 from torch.utils.data import DataLoader, TensorDataset
 
 from planar_eq.molecular import (
+    CartesianACEElasticityMPNN,
+    CartesianACEPolarizabilityNet,
     CartesianElasticityMPNN,
     CartesianPolarizabilityNet,
     GaussianRadialBasis,
@@ -276,9 +278,11 @@ def load_mp_elasticity(max_nsites: int = 20, r_max: float = 5.0, k_max: int = 32
 def build_e3nn_real_baselines():
     try:
         from e3nn import io as e3io  # type: ignore
-        from e3nn import o3  # type: ignore
+        from e3nn import o3, set_optimization_defaults  # type: ignore
+
+        set_optimization_defaults(jit_script_fx=False)
     except ImportError:
-        return None, None
+        return None, None, None, None
 
     class E3NNQM7bPolarizability(nn.Module):
         def __init__(self, num_species: int, emb_dim=16, num_rbf=20, r_max=5.0, mul=4, hidden=32):
@@ -407,7 +411,166 @@ def build_e3nn_real_baselines():
             mb_pool[:, -9 * self.mul :] = mb_pool[:, -9 * self.mul :] + f4_direct
             return None, self.ct_stiff.to_cartesian(self.head_stiff(mb_pool))
 
-    return E3NNQM7bPolarizability, E3NNPeriodicElasticity
+    class SphericalMACELayer(nn.Module):
+        """Matched MACE-style nu=3 spherical ACE interaction layer (A -> A x A -> A x A x A)."""
+
+        def __init__(self, emb_dim: int, num_rbf: int, mul: int, hidden: int, has_prev: bool = False):
+            super().__init__()
+            self.mul = mul
+            self.has_prev = has_prev
+            self.sh_irreps = o3.Irreps("1x0e + 1x1o + 1x2e")
+            self.a_irreps = o3.Irreps(f"{mul}x0e + {mul}x1o + {mul}x2e")
+            self.s_irreps = o3.Irreps(f"{2 * mul}x0e")
+
+            in_edge = num_rbf + 2 * emb_dim
+            self.edge_mlp = nn.Sequential(
+                nn.Linear(in_edge, hidden),
+                nn.SiLU(),
+                nn.Linear(hidden, 3 * mul),
+            )
+            # nu=2 symmetric product: A x A -> (0e + 1o + 2e)
+            self.tp_nu2 = o3.FullyConnectedTensorProduct(self.a_irreps, self.a_irreps, self.a_irreps)
+            # nu=3 symmetric product: A x (A x A) -> 0e (4-body invariants)
+            self.tp_nu3_s = o3.FullyConnectedTensorProduct(self.a_irreps, self.a_irreps, self.s_irreps)
+            self.lin_out = o3.Linear(self.a_irreps, self.a_irreps)
+            self.node_mlp = nn.Sequential(
+                nn.Linear(emb_dim + 3 * mul, hidden),
+                nn.SiLU(),
+                nn.Linear(hidden, emb_dim),
+            )
+
+        def forward(self, h, feat_prev, rbf, cutoff, sh, atom_mask, nbr_idx=None):
+            B, N, K, _ = rbf.shape
+            m = atom_mask.to(h.dtype)
+            hi = h.unsqueeze(2).expand(B, N, K, -1)
+            if nbr_idx is None:
+                hj = h.unsqueeze(1).expand(B, N, K, -1)
+            else:
+                batch_ar = torch.arange(B, device=h.device)[:, None, None]
+                hj = h[batch_ar, nbr_idx]
+
+            w = self.edge_mlp(torch.cat([rbf, hi, hj], dim=-1)) * cutoff.unsqueeze(-1)
+            w0, w1, w2 = w.chunk(3, dim=-1)
+            a0 = (w0 * sh[..., 0:1]).sum(dim=2)
+            a1 = torch.einsum("nakc,nakm->nacm", w1, sh[..., 1:4]).reshape(B, N, -1)
+            a2 = torch.einsum("nakc,nakm->nacm", w2, sh[..., 4:9]).reshape(B, N, -1)
+            A = torch.cat([a0, a1, a2], dim=-1).reshape(B * N, -1) * (1.0 / 2.5)
+            if self.has_prev and feat_prev is not None:
+                A = A + feat_prev.reshape(B * N, -1)
+
+            B2 = self.tp_nu2(A, A)
+            B3_s = torch.asinh(self.tp_nu3_s(A, B2)).reshape(B, N, -1)
+            B2_s = torch.asinh(B2[:, : self.mul]).reshape(B, N, -1)
+            h_new = (h + self.node_mlp(torch.cat([h, B2_s, B3_s], dim=-1))) * m.unsqueeze(-1)
+            feat_new = (self.lin_out(A + B2)).reshape(B, N, -1) * m.unsqueeze(-1)
+            return h_new, feat_new
+
+    class MACESphericalPolarizability(nn.Module):
+        def __init__(self, num_species: int, emb_dim=16, num_rbf=20, r_max=5.0, mul=3, hidden=32):
+            super().__init__()
+            self.rbf = GaussianRadialBasis(num_rbf=num_rbf, r_max=r_max)
+            self.species_emb = nn.Embedding(num_species, emb_dim)
+            self.species_iso = nn.Embedding(num_species, 1)
+            self.sh_irreps = o3.Irreps("1x0e + 1x1o + 1x2e")
+            self.ace1 = SphericalMACELayer(emb_dim, num_rbf, mul, hidden, has_prev=False)
+            self.ace2 = SphericalMACELayer(emb_dim, num_rbf, mul, hidden, has_prev=True)
+            self.ct_alpha = e3io.CartesianTensor("ij=ji")
+            self.head_alpha = o3.Linear(self.ace2.a_irreps, self.ct_alpha)
+            self.iso_head = nn.Linear(emb_dim, 1)
+
+        def forward(self, pos: torch.Tensor, species: torch.Tensor, atom_mask: torch.Tensor):
+            B, N, _ = pos.shape
+            _, dist, unit = compute_pairwise_geometry(pos)
+            rbf, cutoff = self.rbf(dist)
+            m = atom_mask.to(pos.dtype)
+            pm = m.unsqueeze(2) * m.unsqueeze(1)
+            cutoff = cutoff * pm
+            rbf = rbf * pm.unsqueeze(-1)
+            sh = o3.spherical_harmonics(
+                self.sh_irreps, unit.reshape(-1, 3), normalize=False, normalization="component"
+            ).reshape(B, N, N, -1)
+
+            h = self.species_emb(species) * m.unsqueeze(-1)
+            h, feat = self.ace1(h, None, rbf, cutoff, sh, m, nbr_idx=None)
+            h, feat = self.ace2(h, feat, rbf, cutoff, sh, m, nbr_idx=None)
+            alpha = self.ct_alpha.to_cartesian(self.head_alpha(feat.sum(dim=1)))
+            I3 = torch.eye(3, device=pos.device, dtype=pos.dtype).unsqueeze(0)
+            iso = ((self.species_iso(species) + self.iso_head(h)) * m.unsqueeze(-1)).sum(dim=1).unsqueeze(-1) * I3
+            return alpha + iso
+
+    class MACESphericalElasticity(nn.Module):
+        def __init__(self, num_species: int, emb_dim=16, num_rbf=20, r_max=5.0, mul=3, hidden=32):
+            super().__init__()
+            self.mul = mul
+            self.rbf = GaussianRadialBasis(num_rbf=num_rbf, r_max=r_max)
+            self.species_emb = nn.Embedding(num_species, emb_dim)
+            self.sh_irreps = o3.Irreps("1x0e + 1x1o + 1x2e")
+            self.sh4_irreps = o3.Irreps("1x4e")
+            self.ace1 = SphericalMACELayer(emb_dim, num_rbf, mul, hidden, has_prev=False)
+            self.ace2 = SphericalMACELayer(emb_dim, num_rbf, mul, hidden, has_prev=True)
+            self.out_irreps = o3.Irreps(f"{mul}x0e + {mul}x2e + {mul}x4e")
+            self.tp_readout = o3.FullyConnectedTensorProduct(
+                self.ace2.a_irreps, self.ace2.a_irreps, self.out_irreps
+            )
+            self.bond4_mlp = nn.Sequential(
+                nn.Linear(num_rbf + 2 * emb_dim, hidden), nn.SiLU(), nn.Linear(hidden, mul)
+            )
+            self.vol_gate = nn.Sequential(
+                nn.Linear(emb_dim + 1, hidden), nn.SiLU(), nn.Linear(hidden, 2)
+            )
+            self.ct_stiff = e3io.CartesianTensor("ijkl=jikl=ijlk=klij")
+            self.head_stiff = o3.Linear(self.out_irreps, self.ct_stiff)
+
+        def forward_periodic(self, species, atom_mask, rel_pos, nbr_idx, edge_mask, cell_volume=None):
+            B, N, K, _ = rel_pos.shape
+            m = atom_mask.to(rel_pos.dtype)
+            n_valid = m.sum(dim=1).clamp(min=1.0)
+            if cell_volume is not None:
+                v_norm = (cell_volume.to(rel_pos.dtype) / 20.0).clamp(min=1e-3)
+                pool_denom = v_norm
+                log_v_atom = torch.log((v_norm / n_valid).clamp(min=1e-3))
+            else:
+                pool_denom = n_valid
+                log_v_atom = torch.zeros_like(n_valid)
+
+            dist = torch.sqrt((rel_pos * rel_pos).sum(dim=-1) + 1e-12)
+            unit = rel_pos / dist.unsqueeze(-1).clamp(min=1e-6)
+            rbf, cutoff = self.rbf(dist)
+            cutoff = cutoff * edge_mask
+            rbf = rbf * edge_mask.unsqueeze(-1)
+
+            sh = o3.spherical_harmonics(
+                self.sh_irreps, unit.reshape(-1, 3), normalize=False, normalization="component"
+            ).reshape(B, N, K, -1)
+            sh4 = o3.spherical_harmonics(
+                self.sh4_irreps, unit.reshape(-1, 3), normalize=False, normalization="component"
+            ).reshape(B, N, K, 9)
+
+            h = self.species_emb(species) * m.unsqueeze(-1)
+            h, feat = self.ace1(h, None, rbf, cutoff, sh, m, nbr_idx=nbr_idx)
+            h, feat = self.ace2(h, feat, rbf, cutoff, sh, m, nbr_idx=nbr_idx)
+
+            batch_ar = torch.arange(B, device=species.device)[:, None, None]
+            hi = h.unsqueeze(2).expand(B, N, K, -1)
+            hj = h[batch_ar, nbr_idx]
+            w4 = self.bond4_mlp(torch.cat([rbf, hi, hj], dim=-1)) * cutoff.unsqueeze(-1)
+            f4_direct = torch.einsum("nakc,nakm->ncm", w4, sh4).reshape(B, -1) / pool_denom.unsqueeze(-1)
+
+            mb = self.tp_readout(feat.reshape(B * N, -1), feat.reshape(B * N, -1)).reshape(B, N, -1)
+            mb_pool = (mb * m.unsqueeze(-1)).sum(dim=1) / pool_denom.unsqueeze(-1)
+            mb_pool = mb_pool.clone()
+            mb_pool[:, -9 * self.mul :] = mb_pool[:, -9 * self.mul :] + f4_direct
+
+            # Fair packing-density isotropic Lame modulation
+            vg = self.vol_gate(torch.cat([h, log_v_atom.view(B, 1, 1).expand(B, N, 1)], dim=-1)) * m.unsqueeze(-1)
+            lam = (vg[..., 0].sum(dim=1) / pool_denom).view(B, 1, 1, 1, 1)
+            mu = (vg[..., 1].sum(dim=1) / pool_denom).view(B, 1, 1, 1, 1)
+            I3 = torch.eye(3, device=rel_pos.device, dtype=rel_pos.dtype)
+            iso_bulk = torch.einsum("ij,kl->ijkl", I3, I3).unsqueeze(0)
+            iso_shear = (torch.einsum("ik,jl->ijkl", I3, I3) + torch.einsum("il,jk->ijkl", I3, I3)).unsqueeze(0)
+            return None, self.ct_stiff.to_cartesian(self.head_stiff(mb_pool)) + lam * iso_bulk + mu * iso_shear
+
+    return E3NNQM7bPolarizability, E3NNPeriodicElasticity, MACESphericalPolarizability, MACESphericalElasticity
 
 
 # ---------------------------------------------------------------------------
@@ -415,7 +578,7 @@ def build_e3nn_real_baselines():
 # ---------------------------------------------------------------------------
 
 
-def run_qm7b_benchmark(device: torch.device, xm: object | None, E3NNPol) -> None:
+def run_qm7b_benchmark(device: torch.device, xm: object | None, E3NNPol, MACEPol) -> None:
     print("=== Real Dataset 1: QM7b LR-CCSD Polarizability (Wilkins et al. 2019, PNAS) ===")
     pos, species, mask, alpha, num_sp = load_qm7b_polarizability(max_molecules=6000)
     print(f"Loaded {pos.shape[0]} molecules | max_atoms={pos.shape[1]} | species={num_sp}\n")
@@ -441,19 +604,27 @@ def run_qm7b_benchmark(device: torch.device, xm: object | None, E3NNPol) -> None
         (
             "planar-equivariance CartesianPolarizabilityNet",
             CartesianPolarizabilityNet(num_species=num_sp, tensor_channels=3, hidden=32, predict_beta=False),
-        )
+        ),
+        (
+            "planar-equivariance CartesianACEPolarizabilityNet (nu=3)",
+            CartesianACEPolarizabilityNet(num_species=num_sp, tensor_channels=4, hidden=32),
+        ),
     ]
     if E3NNPol is not None:
         models.append(("e3nn Spherical PolarizabilityNet", E3NNPol(num_species=num_sp, mul=4, hidden=32)))
+    if MACEPol is not None:
+        models.append(("MACE-style Spherical ACE PolarizabilityNet (nu=3)", MACEPol(num_species=num_sp, mul=3, hidden=32)))
 
     I3 = torch.eye(3, device=device).unsqueeze(0)
     for name, model in models:
+        print(f"Training {name}...", flush=True)
+        t_start = time.perf_counter()
         model = model.to(device)
         opt = torch.optim.Adam(model.parameters(), lr=5e-3)
         sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=25)
         n_params = sum(p.numel() for p in model.parameters())
 
-        for _ in range(25):
+        for ep in range(1, 26):
             model.train()
             for pb, sb, mb, ab in tr_loader:
                 pb, sb, mb, ab = pb.to(device), sb.to(device), mb.to(device), ab.to(device)
@@ -464,6 +635,8 @@ def run_qm7b_benchmark(device: torch.device, xm: object | None, E3NNPol) -> None
                 if xm is not None:
                     xm.mark_step()  # type: ignore[attr-defined]
             sched.step()
+            if ep in (5, 15, 25):
+                print(f"  epoch {ep:>2}/25 ({time.perf_counter() - t_start:.1f}s)", flush=True)
 
         # Timing on batch=64
         model.train()
@@ -507,7 +680,7 @@ def run_qm7b_benchmark(device: torch.device, xm: object | None, E3NNPol) -> None
         )
 
 
-def run_mp_elasticity_benchmark(device: torch.device, xm: object | None, E3NNElast) -> None:
+def run_mp_elasticity_benchmark(device: torch.device, xm: object | None, E3NNElast, MACEElast) -> None:
     print("=== Real Dataset 2: Materials Project Elasticity (de Jong et al. 2015, exact PBC) ===")
     sp, amask, rel, nbr, emask, cvol, C4, num_sp = load_mp_elasticity(max_nsites=20, r_max=5.0, k_max=32)
     M = sp.shape[0]
@@ -542,18 +715,26 @@ def run_mp_elasticity_benchmark(device: torch.device, xm: object | None, E3NNEla
         (
             "planar-equivariance CartesianElasticityMPNN",
             CartesianElasticityMPNN(num_species=num_sp, tensor_channels=3, hidden=32),
-        )
+        ),
+        (
+            "planar-equivariance CartesianACEElasticityMPNN (nu=3)",
+            CartesianACEElasticityMPNN(num_species=num_sp, tensor_channels=3, hidden=32),
+        ),
     ]
     if E3NNElast is not None:
         models.append(("e3nn Periodic Spherical ElasticityMPNN", E3NNElast(num_species=num_sp, mul=4, hidden=32)))
+    if MACEElast is not None:
+        models.append(("MACE-style Spherical ACE ElasticityMPNN (nu=3)", MACEElast(num_species=num_sp, mul=3, hidden=32)))
 
     for name, model in models:
+        print(f"Training {name}...", flush=True)
+        t_start = time.perf_counter()
         model = model.to(device)
         opt = torch.optim.Adam(model.parameters(), lr=3e-3, weight_decay=1e-4)
         sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=40)
         n_params = sum(p.numel() for p in model.parameters())
 
-        for _ in range(40):
+        for ep in range(1, 41):
             model.train()
             for sb, amb, rlb, nbb, emb, cvb, cb in tr_loader:
                 sb, amb, rlb, nbb, emb, cvb, cb = (
@@ -573,6 +754,8 @@ def run_mp_elasticity_benchmark(device: torch.device, xm: object | None, E3NNEla
                 if xm is not None:
                     xm.mark_step()  # type: ignore[attr-defined]
             sched.step()
+            if ep in (10, 20, 40):
+                print(f"  epoch {ep:>2}/40 ({time.perf_counter() - t_start:.1f}s)", flush=True)
 
         # Timing on batch=32
         model.train()
@@ -626,12 +809,12 @@ def main() -> None:
     backend = "TPU (XLA)" if xm is not None else str(device)
     print(f"Device: {backend} | PyTorch: {torch.__version__}\n")
 
-    E3NNPol, E3NNElast = build_e3nn_real_baselines()
+    E3NNPol, E3NNElast, MACEPol, MACEElast = build_e3nn_real_baselines()
     if E3NNPol is None:
         print("Note: e3nn not installed; running planar-equivariance only.\n")
 
-    run_qm7b_benchmark(device, xm, E3NNPol)
-    run_mp_elasticity_benchmark(device, xm, E3NNElast)
+    run_qm7b_benchmark(device, xm, E3NNPol, MACEPol)
+    run_mp_elasticity_benchmark(device, xm, E3NNElast, MACEElast)
 
 
 if __name__ == "__main__":

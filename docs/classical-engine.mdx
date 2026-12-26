@@ -33,6 +33,10 @@ In parallel, `decompose_stf_rank2`, `decompose_stf_rank4`, `unit_vector_stf2`, a
 ### 2. Symplectic Phase-Space Dynamics (`planar_eq.symplectic`)
 `SymplecticPlanarFlow` learns $$Sp(2d)$$-equivariant Hamiltonian vector fields that remain strictly equivariant even under non-orthogonal canonical hyperbolic squeezes $$S \in Sp(2d) \setminus O(2d)$$, where both unconstrained MLPs and $$O(2d)$$ models break.
 
-### 3. Molecular & Materials Tensor Properties (`planar_eq.molecular`)
+### 3. Molecular, Materials & Conservative Force-Field Modules (`planar_eq.molecular`)
 - `CartesianPolarizabilityNet`: Predicts rank-2 polarizability $$\alpha_{ij}$$ and rank-3 hyperpolarizability $$\beta_{ijk}$$ on variable-size padded 3D molecules using pool-before-planar readouts.
-- `CartesianElasticityMPNN`: 2-layer Cartesian message-passing network supporting exact periodic boundary conditions (`forward_periodic`) for stress $$\sigma_{ij}$$ and 4th-order elasticity $$C_{ijkl}$$.
+- `CartesianElasticityMPNN`: 2-layer Cartesian message-passing network supporting exact periodic boundary conditions (`forward_periodic`) and continuum-exact $$1/V$$ intensive pooling for stress $$\sigma_{ij}$$ and 4th-order elasticity $$C_{ijkl}$$.
+- `PlanarACEBlock` ($$\nu = 3$$ Cartesian Brauer-ACE): Replaces Clebsch–Gordan trees with native Cartesian Brauer-trace contractions of STF atomic-cluster tensors $$A_i^{(0)}, A_i^{(1)}, A_i^{(2)}$$—capturing 4-body angular correlations ($$(A^{(1)})^\top A^{(2)} A^{(1)}$$, $$\operatorname{tr}((A^{(2)})^3)$$) with zero CG lookup tables and $$C^\infty$$-smooth `asinh` + `SiLU` activations. Powers:
+  - `CartesianACEPolarizabilityNet` ($$\nu=3$$ molecular polarizability)
+  - `CartesianACEElasticityMPNN` ($$\nu=3$$ periodic crystal elasticity)
+  - `PlanarMACEPotential`: Conservative $$E(3)$$-invariant interatomic potential with $$C^2$$-smooth quintic polynomial radial envelope and exact autograd forces $$F_i = -\nabla_{\mathbf{r}_i} E$$.
