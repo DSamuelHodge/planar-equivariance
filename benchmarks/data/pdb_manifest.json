@@ -1,0 +1,630 @@
+{
+  "schema_version": 1,
+  "source": "https://files.rcsb.org/download/{PDB_ID}.pdb",
+  "num_entries": 81,
+  "expected_extracted_pdbs": 74,
+  "expected_extracted_stacks": 136,
+  "expected_rh_pdbs": [
+    "6SHS",
+    "7PY2",
+    "8CG3",
+    "8CGG",
+    "8CGH",
+    "8EZD"
+  ],
+  "expected_rh_stacks": 8,
+  "pinned_seeds": {
+    "phase1_nonhermitian": [
+      0
+    ],
+    "phase2_chiral_knots": {
+      "data_rng": [
+        101,
+        202,
+        303
+      ],
+      "train_seeds": [
+        0,
+        1,
+        2
+      ]
+    },
+    "phase2_hardened_unknot": {
+      "data_rng": [
+        404
+      ],
+      "train_seeds": [
+        0,
+        1,
+        2
+      ]
+    },
+    "phase3_fibrils": {
+      "cv_folds": 5,
+      "fold_train_seeds": [
+        0,
+        1,
+        2,
+        3,
+        4
+      ],
+      "bootstrap_seed": 42,
+      "n_boot": 10000
+    },
+    "phase3_ri_peptides": {
+      "cv_folds": 5
+    },
+    "classical_suite": [
+      0
+    ]
+  },
+  "entries": [
+    {
+      "pdb_id": "6CU7",
+      "family": "alpha_syn",
+      "polymorph": "rod",
+      "bytes": 431001,
+      "sha256": "63b022da4f4c7d1e5e2e590c3394d72fde4ec6864371f30b62af457a19b8ebd2"
+    },
+    {
+      "pdb_id": "6CU8",
+      "family": "alpha_syn",
+      "polymorph": "twister",
+      "bytes": 341334,
+      "sha256": "b7d3abdb21d8d4ba7457cf8a20e40f1eba26b247f7494bdfd48d0b90a9bcac0e"
+    },
+    {
+      "pdb_id": "6H6B",
+      "family": "alpha_syn",
+      "polymorph": "wild_type",
+      "bytes": 735399,
+      "sha256": "ef9f829cbfdf8c071787f8bd933f5b99d1785aaa600ae2fe79947b7937b79b76"
+    },
+    {
+      "pdb_id": "6RT0",
+      "family": "alpha_syn",
+      "polymorph": "polymorph_2a",
+      "bytes": 489159,
+      "sha256": "f9ffd11282395ffd937da4de86f8e6911b2da16270a2d884c842e287479669d0"
+    },
+    {
+      "pdb_id": "6RTB",
+      "family": "alpha_syn",
+      "polymorph": "polymorph_2b",
+      "bytes": 473202,
+      "sha256": "6445d6b0b0b3b18d7f46a22f88d7a141379d9fc0413dad8a231a7a0282e67a99"
+    },
+    {
+      "pdb_id": "6XYO",
+      "family": "alpha_syn",
+      "polymorph": "msa_type_1",
+      "bytes": 523746,
+      "sha256": "6c4f43c30728a92520679d847d028749eaeb7881b21d33906b36eb79b06b435f"
+    },
+    {
+      "pdb_id": "6XYP",
+      "family": "alpha_syn",
+      "polymorph": "msa_type_2",
+      "bytes": 487863,
+      "sha256": "d103b46840d7af779962787bbfc25048cbcb4363b561a776263b783a148ed171"
+    },
+    {
+      "pdb_id": "6A6B",
+      "family": "alpha_syn",
+      "polymorph": "fiber",
+      "bytes": 448983,
+      "sha256": "901f2fc46c6e53de74261bc3b816aea00b087a245971f368bcfd0d96e9394b55"
+    },
+    {
+      "pdb_id": "5O3L",
+      "family": "tau",
+      "polymorph": "ad_phf",
+      "bytes": 952722,
+      "sha256": "2eabac8b92d32e98dbe181a652afb28d5d91c39604adf63ab516395d975bedd4"
+    },
+    {
+      "pdb_id": "5O3T",
+      "family": "tau",
+      "polymorph": "ad_sf",
+      "bytes": 948753,
+      "sha256": "c02dc45a6359b78972f21a184a1110325658d55c792ac9925c34a8a8495f71f0"
+    },
+    {
+      "pdb_id": "6GX5",
+      "family": "tau",
+      "polymorph": "pick_narrow",
+      "bytes": 191565,
+      "sha256": "a780cab8171739d55ef8536a4af47e6e9837bd8ac056c9a19ca30a0d27107d56"
+    },
+    {
+      "pdb_id": "6NWP",
+      "family": "tau",
+      "polymorph": "cte_type_1",
+      "bytes": 520587,
+      "sha256": "42256edf65c6eff691e0dede04339c543c4a175bee13dab86f9d0e4411953cfe"
+    },
+    {
+      "pdb_id": "6NWQ",
+      "family": "tau",
+      "polymorph": "cte_type_2",
+      "bytes": 491508,
+      "sha256": "3d64d5bd8b19b154fcfd732cf25d15e8ac1bce4e8319a708f191db61118ade29"
+    },
+    {
+      "pdb_id": "6QJH",
+      "family": "tau",
+      "polymorph": "heparin_snake",
+      "bytes": 122877,
+      "sha256": "8c943e342230192e71031885c5b35ca09c63b4051aa233a6a873700321358f15"
+    },
+    {
+      "pdb_id": "5OQV",
+      "family": "abeta",
+      "polymorph": "abeta42_ls",
+      "bytes": 492804,
+      "sha256": "962d3d66bb618f45eb0db00a4d20c15838d003a1b65eeabc17becdc987bfa5b3"
+    },
+    {
+      "pdb_id": "7Q4B",
+      "family": "abeta",
+      "polymorph": "abeta42_type_1",
+      "bytes": 236601,
+      "sha256": "259d61ec75d8e89e846497ba0b16a66f936e3da978eccce2e400e029bc5aedf8"
+    },
+    {
+      "pdb_id": "7Q4M",
+      "family": "abeta",
+      "polymorph": "abeta42_type_2",
+      "bytes": 216108,
+      "sha256": "581afb92e520adf9cf96fa2a640ec253f38bf4a155a5d7df075ed283d01737f6"
+    },
+    {
+      "pdb_id": "6W0O",
+      "family": "abeta",
+      "polymorph": "abeta40_ad",
+      "bytes": 2308824,
+      "sha256": "d16f222bc62fac08758c7982300bfcb178cbf8e59766db75e7d00b7a2d5bb8b4"
+    },
+    {
+      "pdb_id": "6SHS",
+      "family": "abeta",
+      "polymorph": "abeta40_meningeal",
+      "bytes": 596079,
+      "sha256": "af5be56405a47969a9a0c3a2791cd57e7561259fcd89c3d297f409526df839fb"
+    },
+    {
+      "pdb_id": "8A4L",
+      "family": "alpha_syn",
+      "polymorph": "lipidic_l2a",
+      "bytes": 746010,
+      "sha256": "fb748dba4ae9341b69075f4642374e75d2cdcfd83905a988e590ac7cf40e1651"
+    },
+    {
+      "pdb_id": "8ADS",
+      "family": "alpha_syn",
+      "polymorph": "lipidic_l2b",
+      "bytes": 504711,
+      "sha256": "a1219932e69dbf32290657cfc5d7be6cc867c1ef941c7217c0b65ea967cadd3a"
+    },
+    {
+      "pdb_id": "8ADU",
+      "family": "alpha_syn",
+      "polymorph": "lipidic_l1a",
+      "bytes": 322542,
+      "sha256": "ac6e95414cc1d78d84461e915332412cbbd0291eaf7379c5368d9ca1432df9b5"
+    },
+    {
+      "pdb_id": "8ADV",
+      "family": "alpha_syn",
+      "polymorph": "lipidic_l1b",
+      "bytes": 630747,
+      "sha256": "dfcf7035459d15951f39a71dc15a8d1cf12fb920c3dd413ba9cd9fe8382c9aef"
+    },
+    {
+      "pdb_id": "8ADW",
+      "family": "alpha_syn",
+      "polymorph": "lipidic_l1c",
+      "bytes": 630504,
+      "sha256": "c3d8c8a79db92a7862e7de01891ad428ef681b94ca2d14aedd2bb2618acd65f9"
+    },
+    {
+      "pdb_id": "8AEX",
+      "family": "alpha_syn",
+      "polymorph": "lipidic_l3a",
+      "bytes": 466965,
+      "sha256": "e43579ff1deb4e709a00be9d6894a6a640183222c2983068f87e4e9564ae975d"
+    },
+    {
+      "pdb_id": "8CYR",
+      "family": "alpha_syn",
+      "polymorph": "spontaneous",
+      "bytes": 583362,
+      "sha256": "6c3ba462d303f97eb774f917105a9da9ff84507f759c2935e95907ffb7067838"
+    },
+    {
+      "pdb_id": "8ZLP",
+      "family": "alpha_syn",
+      "polymorph": "wt_5a",
+      "bytes": 359559,
+      "sha256": "3beede955f9dc731f2d45fd5271786f592dfed32402c8471992efafc9ffca984"
+    },
+    {
+      "pdb_id": "9RB3",
+      "family": "alpha_syn",
+      "polymorph": "a53t_type1",
+      "bytes": 504711,
+      "sha256": "d82f2647d6c2c2e6df7803e57ecff4fcaf88b8a753d9ac558ecd7a451af3661b"
+    },
+    {
+      "pdb_id": "9RB6",
+      "family": "alpha_syn",
+      "polymorph": "a53t_type2",
+      "bytes": 444204,
+      "sha256": "44cb6996992fe170dca33dbabf82b684c031597c663016acaf21fa43b077d093"
+    },
+    {
+      "pdb_id": "9RB7",
+      "family": "alpha_syn",
+      "polymorph": "wt_type1",
+      "bytes": 695304,
+      "sha256": "38ea2285f021ebfb7847b90478dd2b3c6c558baec0f8c0b6df8010865fe77b48"
+    },
+    {
+      "pdb_id": "9RBA",
+      "family": "alpha_syn",
+      "polymorph": "wt_type4",
+      "bytes": 630018,
+      "sha256": "e46a4363771c9fd630fccc18a698706eb5c60ce0da6fb83d685b552e9c3c81b4"
+    },
+    {
+      "pdb_id": "9RBB",
+      "family": "alpha_syn",
+      "polymorph": "wt_type5",
+      "bytes": 362151,
+      "sha256": "c67783b37dfda7baef95507b3e584a8aaee886f1245b097c9d80b425a5910002"
+    },
+    {
+      "pdb_id": "6SST",
+      "family": "alpha_syn",
+      "polymorph": "polymorph_2b_alt",
+      "bytes": 484056,
+      "sha256": "be93a1d2ea431647c3d6a3b26c432f69fb1761be152f0d50867effe13b066006"
+    },
+    {
+      "pdb_id": "8OTI",
+      "family": "tau",
+      "polymorph": "cte_type_3",
+      "bytes": 489645,
+      "sha256": "37ad4a49a5c90c893abddf352db44fcc0e77fb0626d23ce2022021640224699f"
+    },
+    {
+      "pdb_id": "7P65",
+      "family": "tau",
+      "polymorph": "psp",
+      "bytes": 503577,
+      "sha256": "561f214b4a3876d15138d17a7b5643b7dbf9828e792675adc6b3951fa1907498"
+    },
+    {
+      "pdb_id": "7P66",
+      "family": "tau",
+      "polymorph": "ggt_type_1",
+      "bytes": 497502,
+      "sha256": "de7f2b0d93281c12313d015ccb0805ae3351be72c7ee6de613220e63fc3f10d8"
+    },
+    {
+      "pdb_id": "7P67",
+      "family": "tau",
+      "polymorph": "ggt_type_2",
+      "bytes": 980100,
+      "sha256": "9938db6401b70b9ddbb1ab9729d6d381b74558c4bbe90d1237e0de847f07e7f2"
+    },
+    {
+      "pdb_id": "7P68",
+      "family": "tau",
+      "polymorph": "ggt_type_3",
+      "bytes": 980667,
+      "sha256": "1a7b909e1058080447cabb2a6c0e9b734c930640be49a68b39ce15566c1c55a8"
+    },
+    {
+      "pdb_id": "7P6D",
+      "family": "tau",
+      "polymorph": "agd_type_1",
+      "bytes": 517752,
+      "sha256": "afd5a13439b88bb360bcf38c0af59bc379fe9974fece3ba4c6b6acaef7d48758"
+    },
+    {
+      "pdb_id": "7P6E",
+      "family": "tau",
+      "polymorph": "agd_type_2",
+      "bytes": 979128,
+      "sha256": "fae5ca6c68ffd127af852c0b039afdb7109e81e9e67c6d01ede2c01521e38ea7"
+    },
+    {
+      "pdb_id": "8OTH",
+      "family": "tau",
+      "polymorph": "kii_type_2",
+      "bytes": 411561,
+      "sha256": "94229e73e7ad6c615ca872d10e3aad880340928393469e60f9791768f42bd41c"
+    },
+    {
+      "pdb_id": "8OTJ",
+      "family": "tau",
+      "polymorph": "kii_phf",
+      "bytes": 579960,
+      "sha256": "9f8cd3301700b8eb39c677546096585cfce6b0d33530b878f99ec6b46099a7b7"
+    },
+    {
+      "pdb_id": "7MKF",
+      "family": "tau",
+      "polymorph": "prp_caa_phf",
+      "bytes": 1274373,
+      "sha256": "3dcaccfa120fb4494d3cc2701ed8c26dd323a76bb42bf921bd36e0bced000316"
+    },
+    {
+      "pdb_id": "7MKG",
+      "family": "tau",
+      "polymorph": "prp_caa_sf",
+      "bytes": 1272834,
+      "sha256": "9141ce0760907f4fc192552c572bd8e43d88b565f2ec58d34514d35baecd64dc"
+    },
+    {
+      "pdb_id": "9EO7",
+      "family": "tau",
+      "polymorph": "v337m_phf",
+      "bytes": 94527,
+      "sha256": "c60eddad027d7b06f66cc3205be7adb8e3d668ce7025f01883ead3adb4a4bddd"
+    },
+    {
+      "pdb_id": "9EO9",
+      "family": "tau",
+      "polymorph": "v337m_sf",
+      "bytes": 176661,
+      "sha256": "52125d0a2a447861a2285b4a472473cdfdc48342bca6b82d3a5156bc5ee03083"
+    },
+    {
+      "pdb_id": "9EOE",
+      "family": "tau",
+      "polymorph": "v337m_tf",
+      "bytes": 94689,
+      "sha256": "99d7697ebdb080142f3820f2b770dda5e86181790702366aaceb30b701bd234a"
+    },
+    {
+      "pdb_id": "9EOG",
+      "family": "tau",
+      "polymorph": "r406w_phf",
+      "bytes": 500175,
+      "sha256": "05c8f2b0b2524417eda10039db222121d89d680659ef3a583f73a445d677be94"
+    },
+    {
+      "pdb_id": "8EZD",
+      "family": "abeta",
+      "polymorph": "brain_abeta42_a",
+      "bytes": 2777895,
+      "sha256": "e7fcf3bfc9591ff8532f612df14ad51a3dcd807f3c3bf2a39803abb67d5d5546"
+    },
+    {
+      "pdb_id": "8EZE",
+      "family": "abeta",
+      "polymorph": "brain_abeta42_b",
+      "bytes": 3674727,
+      "sha256": "b6116e62a57a2632c0f49fa80c56b47c68e012a498b413f593bc39c50b05cc87"
+    },
+    {
+      "pdb_id": "8BG0",
+      "family": "abeta",
+      "polymorph": "arctic_tetramer",
+      "bytes": 90801,
+      "sha256": "1abe2f5126f0c012809908c65c43df1da2ef975e6f0e51fd4ab1a0177792e798"
+    },
+    {
+      "pdb_id": "8BFZ",
+      "family": "abeta",
+      "polymorph": "arctic_e22g",
+      "bytes": 52245,
+      "sha256": "641359d4a84a12386ae79c1b903191b5027d109ac50a4ba7b65e10cb483704c8"
+    },
+    {
+      "pdb_id": "8AZS",
+      "family": "abeta",
+      "polymorph": "abeta42_type1_aq",
+      "bytes": 36045,
+      "sha256": "569ede37d0a2ddf7d57918e6dc4f65b4b6bac08d562ce78b385340a5dd2e4029"
+    },
+    {
+      "pdb_id": "8AZT",
+      "family": "abeta",
+      "polymorph": "abeta42_type2_aq",
+      "bytes": 36126,
+      "sha256": "c85a4325403ba552d4a10fb1fc2df0c7427946b2e45cb642d68f4d8f07669125"
+    },
+    {
+      "pdb_id": "8J47",
+      "family": "abeta",
+      "polymorph": "arctic_abeta40",
+      "bytes": 198612,
+      "sha256": "2f575615318070e9a809e921a436f567ad683eaeb895e7620f1af29fb8583954"
+    },
+    {
+      "pdb_id": "8OVK",
+      "family": "abeta",
+      "polymorph": "lipidic_abeta40_l1",
+      "bytes": 270945,
+      "sha256": "f54e55fae8bb2b1dd330eab404cbe0153296b11814a0c53359bcfeb8097bb73f"
+    },
+    {
+      "pdb_id": "8OVM",
+      "family": "abeta",
+      "polymorph": "lipidic_abeta40_l2",
+      "bytes": 129762,
+      "sha256": "06dea0a108669114c019ef27b0a4a00963d396d023ccf14997b3565dca659242"
+    },
+    {
+      "pdb_id": "8OWD",
+      "family": "abeta",
+      "polymorph": "lipidic_abeta40_l3",
+      "bytes": 142236,
+      "sha256": "511cf7fae19d22583ac5ac7331044186f268c60c2902a03eb92a08c06126628a"
+    },
+    {
+      "pdb_id": "8SEJ",
+      "family": "abeta",
+      "polymorph": "ds_abeta42_type1",
+      "bytes": 225180,
+      "sha256": "9ae597352b16dcff783d5e62d2670c3458ca21587dffa898a543a63d6e7a73d5"
+    },
+    {
+      "pdb_id": "8SEK",
+      "family": "abeta",
+      "polymorph": "ds_abeta40_type3a",
+      "bytes": 225828,
+      "sha256": "f12aca82a168c9c9c23bcbc3e6fb52cb506c3b0e1022422805b49d9a38c39134"
+    },
+    {
+      "pdb_id": "9IIO",
+      "family": "abeta",
+      "polymorph": "abeta40_j_shape",
+      "bytes": 1977291,
+      "sha256": "98f96476c81fe65ff2d99bbdd4b694f338d415d34425c0e6e3fae61377ec710a"
+    },
+    {
+      "pdb_id": "7KWZ",
+      "family": "tdp43",
+      "polymorph": "lcd_fibril",
+      "bytes": 410589,
+      "sha256": "ce30760a273adcd0a927e8a17aeba8f7d8cd0d73e9711989a6e9e4ed70cb1d12"
+    },
+    {
+      "pdb_id": "8QX9",
+      "family": "tdp43",
+      "polymorph": "morph_1a",
+      "bytes": 705834,
+      "sha256": "0b9a555717117752b1ee1031632a6f553cbca2d6c6414ad976fc7771e017577b"
+    },
+    {
+      "pdb_id": "8QXA",
+      "family": "tdp43",
+      "polymorph": "morph_1b",
+      "bytes": 707697,
+      "sha256": "3c887b27b383f79e9a067d5c4aa882cd99fed591fd99a7095cea8912e070772f"
+    },
+    {
+      "pdb_id": "8QXB",
+      "family": "tdp43",
+      "polymorph": "morph_2",
+      "bytes": 1054215,
+      "sha256": "351f9c9a7111538812a83f5c5f69a5fa6af2aa7b3f6d0bca6b2676f6de2a8349"
+    },
+    {
+      "pdb_id": "7PY2",
+      "family": "tdp43",
+      "polymorph": "als_ftld",
+      "bytes": 311850,
+      "sha256": "efea53cfca77b7681651da2964c45cb882a6a3debc5eb56f315d58b3c2ba8c8b"
+    },
+    {
+      "pdb_id": "8CG3",
+      "family": "tdp43",
+      "polymorph": "ftld_typea_v1",
+      "bytes": 410103,
+      "sha256": "4723e3245462ad0a2ef1d6feed0600987e66c0e7df6a8f0e96e7543755763e9f"
+    },
+    {
+      "pdb_id": "8CGG",
+      "family": "tdp43",
+      "polymorph": "ftld_typea_v2",
+      "bytes": 387261,
+      "sha256": "42cae13722e089e45671cf35f554dfbd3c726180d4f25a77c1763df202061f38"
+    },
+    {
+      "pdb_id": "8CGH",
+      "family": "tdp43",
+      "polymorph": "ftld_typea_v3",
+      "bytes": 387666,
+      "sha256": "988ce8e5aa1afa219c2e20f0b7ecbed84ba36215c244956f42849d79184afe40"
+    },
+    {
+      "pdb_id": "6ZRF",
+      "family": "iapp",
+      "polymorph": "wt_amylin",
+      "bytes": 232632,
+      "sha256": "7511decad4a996f94eddf8f31fdcefa4a66fa75c88e44d3a392cbd9f176999ef"
+    },
+    {
+      "pdb_id": "6ZRQ",
+      "family": "iapp",
+      "polymorph": "s20g_2pf",
+      "bytes": 385641,
+      "sha256": "68d1f5d17c549a092699bdd05f911ee06176659b32693721688e8e277cbe048a"
+    },
+    {
+      "pdb_id": "6ZRR",
+      "family": "iapp",
+      "polymorph": "s20g_3pf",
+      "bytes": 571698,
+      "sha256": "185720d13931919c0649bf9bb89ac18ed1576b9ce62a3b7ad6bdc3a03c7cc8c8"
+    },
+    {
+      "pdb_id": "8AWT",
+      "family": "iapp",
+      "polymorph": "s20g_lag_2pf_p",
+      "bytes": 187272,
+      "sha256": "20f80ff6a14f269314f11d111647f6e3ecb1c4e05210c3b1febb8c25653aee68"
+    },
+    {
+      "pdb_id": "8AZ0",
+      "family": "iapp",
+      "polymorph": "s20g_growth_2pf_l",
+      "bytes": 207846,
+      "sha256": "9b4aa26a28dc49190393888095752f5d2441bbed4ae35e4894357cc8538fef65"
+    },
+    {
+      "pdb_id": "8AZ1",
+      "family": "iapp",
+      "polymorph": "s20g_growth_2pf_c",
+      "bytes": 183789,
+      "sha256": "da5e521d055247d1501b38710dc159f6588f17d9d866478416e8664ff33cdb09"
+    },
+    {
+      "pdb_id": "8AZ2",
+      "family": "iapp",
+      "polymorph": "s20g_growth_3pf_cu",
+      "bytes": 282285,
+      "sha256": "b6e29323e873a111ff8e2b88c1a8da681b8628ce0fc9ef8cb44fb0386bcdb6f9"
+    },
+    {
+      "pdb_id": "8AZ3",
+      "family": "iapp",
+      "polymorph": "s20g_growth_4pf_cu",
+      "bytes": 380943,
+      "sha256": "b10962b105e4664f1246b517058507ff931a9fd87f70a9c114fb7efbd65c0add"
+    },
+    {
+      "pdb_id": "8AZ4",
+      "family": "iapp",
+      "polymorph": "s20g_plat_2pf_l",
+      "bytes": 216270,
+      "sha256": "9754d8aa76ab06238b85f3f55f99581e51e5b43d4da7d31f652f55b44add4d44"
+    },
+    {
+      "pdb_id": "8AZ5",
+      "family": "iapp",
+      "polymorph": "s20g_plat_4pf_cu",
+      "bytes": 383616,
+      "sha256": "0778e0ec8452a75a864a77a27d7289ee8e1bae069d62e05337ba93e2c634ef3c"
+    },
+    {
+      "pdb_id": "8AZ6",
+      "family": "iapp",
+      "polymorph": "s20g_plat_4pf_lu",
+      "bytes": 334368,
+      "sha256": "412e847200ed8e8c7f5f23353dd717ef41efd2fc7a72604353b42665bd232623"
+    },
+    {
+      "pdb_id": "8AZ7",
+      "family": "iapp",
+      "polymorph": "s20g_plat_4pf_lj",
+      "bytes": 379161,
+      "sha256": "005ca04481a4ee5e6ff9280dde9f999d976445c415d94db6151e7da08d734dd6"
+    }
+  ]
+}

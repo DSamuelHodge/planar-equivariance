@@ -1,0 +1,71 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 400" width="760" height="400" style="background:#ffffff;font-family:Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif">
+<defs>
+  <style>
+    .title { font-size: 14px; font-weight: 700; fill: #0f172a; }
+    .subtitle { font-size: 11px; fill: #475569; }
+    .axis-label { font-size: 11.5px; font-weight: 600; fill: #1e293b; }
+    .tick { font-size: 9.5px; fill: #475569; }
+    .annot { font-size: 9.5px; fill: #0f172a; }
+    .legend { font-size: 10px; fill: #1e293b; }
+  </style>
+</defs>
+<text x="68" y="26" class="title">Topological Nyquist Tuning on 3-Strand Bundle Twist (Phase 2 Task b)</text>
+<text x="68" y="42" class="subtitle">Fixed γ aliases across [−2.5π, +2.5π]; seed-0 trajectory plotted below (3-seed mean: γ → 0.383, R² = 0.986, 5 feats) vs. 3× frozen grid (R² = 0.798, 13 feats)</text>
+<line x1="68" y1="308.3" x2="732" y2="308.3" stroke="#e2e8f0" stroke-width="1"/>
+<text x="60" y="311.8" text-anchor="end" class="tick">0.0</text>
+<line x1="68" y1="260.7" x2="732" y2="260.7" stroke="#e2e8f0" stroke-width="1"/>
+<text x="60" y="264.2" text-anchor="end" class="tick">0.2</text>
+<line x1="68" y1="213.1" x2="732" y2="213.1" stroke="#e2e8f0" stroke-width="1"/>
+<text x="60" y="216.6" text-anchor="end" class="tick">0.4</text>
+<line x1="68" y1="165.5" x2="732" y2="165.5" stroke="#e2e8f0" stroke-width="1"/>
+<text x="60" y="169.0" text-anchor="end" class="tick">0.6</text>
+<line x1="68" y1="117.9" x2="732" y2="117.9" stroke="#e2e8f0" stroke-width="1"/>
+<text x="60" y="121.4" text-anchor="end" class="tick">0.8</text>
+<line x1="68" y1="70.3" x2="732" y2="70.3" stroke="#e2e8f0" stroke-width="1"/>
+<text x="60" y="73.8" text-anchor="end" class="tick">1.0</text>
+<line x1="89.1" y1="56" x2="89.1" y2="344" stroke="#f1f5f9" stroke-width="1"/>
+<text x="89.1" y="360" text-anchor="middle" class="tick">0.1</text>
+<line x1="173.7" y1="56" x2="173.7" y2="344" stroke="#f1f5f9" stroke-width="1"/>
+<text x="173.7" y="360" text-anchor="middle" class="tick">0.3</text>
+<line x1="268.3" y1="56" x2="268.3" y2="344" stroke="#f1f5f9" stroke-width="1"/>
+<text x="268.3" y="360" text-anchor="middle" class="tick">π/6</text>
+<line x1="379.0" y1="56" x2="379.0" y2="344" stroke="#f1f5f9" stroke-width="1"/>
+<text x="379.0" y="360" text-anchor="middle" class="tick">π/4</text>
+<line x1="489.7" y1="56" x2="489.7" y2="344" stroke="#f1f5f9" stroke-width="1"/>
+<text x="489.7" y="360" text-anchor="middle" class="tick">π/3</text>
+<line x1="596.7" y1="56" x2="596.7" y2="344" stroke="#f1f5f9" stroke-width="1"/>
+<text x="596.7" y="360" text-anchor="middle" class="tick">1.3</text>
+<line x1="711.2" y1="56" x2="711.2" y2="344" stroke="#f1f5f9" stroke-width="1"/>
+<text x="711.2" y="360" text-anchor="middle" class="tick">π/2</text>
+<rect x="165.3" y="56" width="76.1" height="288" fill="#dbeafe" opacity="0.45"/>
+<text x="203.3" y="70" text-anchor="middle" font-size="9" font-weight="600" fill="#1d4ed8">Injective Nyquist band</text>
+<line x1="68" y1="118.4" x2="732" y2="118.4" stroke="#f59e0b" stroke-width="1.6" stroke-dasharray="6,4"/>
+<text x="726" y="112.4" text-anchor="end" font-size="9.5" font-weight="600" fill="#b45309">3× frozen grid (π/6, π/3, π/2; 13 feats): R² = 0.798</text>
+<rect x="68" y="56" width="664" height="288" fill="none" stroke="#94a3b8" stroke-width="1"/>
+<polyline fill="none" stroke="#0f172a" stroke-width="2.2" points="89.1,85.5 123.0,82.5 152.6,78.1 173.7,74.3 194.9,73.0 208.8,72.8 224.5,72.4 249.9,73.4 268.5,145.4 300.6,178.0 342.9,355.9 378.9,237.2 427.5,254.9 489.7,281.9 554.4,325.8 630.5,294.3 711.3,355.9"/>
+<circle cx="89.1" cy="85.5" r="3.2" fill="#0f172a" stroke="#ffffff" stroke-width="1"/>
+<circle cx="123.0" cy="82.5" r="3.2" fill="#0f172a" stroke="#ffffff" stroke-width="1"/>
+<circle cx="152.6" cy="78.1" r="3.2" fill="#0f172a" stroke="#ffffff" stroke-width="1"/>
+<circle cx="173.7" cy="74.3" r="3.2" fill="#0f172a" stroke="#ffffff" stroke-width="1"/>
+<circle cx="194.9" cy="73.0" r="3.2" fill="#0f172a" stroke="#ffffff" stroke-width="1"/>
+<circle cx="208.8" cy="72.8" r="3.2" fill="#0f172a" stroke="#ffffff" stroke-width="1"/>
+<circle cx="224.5" cy="72.4" r="3.2" fill="#0f172a" stroke="#ffffff" stroke-width="1"/>
+<circle cx="249.9" cy="73.4" r="3.2" fill="#0f172a" stroke="#ffffff" stroke-width="1"/>
+<circle cx="268.5" cy="145.4" r="3.2" fill="#0f172a" stroke="#ffffff" stroke-width="1"/>
+<circle cx="300.6" cy="178.0" r="3.2" fill="#0f172a" stroke="#ffffff" stroke-width="1"/>
+<circle cx="342.9" cy="355.9" r="3.2" fill="#0f172a" stroke="#ffffff" stroke-width="1"/>
+<circle cx="378.9" cy="237.2" r="3.2" fill="#0f172a" stroke="#ffffff" stroke-width="1"/>
+<circle cx="427.5" cy="254.9" r="3.2" fill="#0f172a" stroke="#ffffff" stroke-width="1"/>
+<circle cx="489.7" cy="281.9" r="4.6" fill="#dc2626" stroke="#ffffff" stroke-width="1"/>
+<circle cx="554.4" cy="325.8" r="3.2" fill="#0f172a" stroke="#ffffff" stroke-width="1"/>
+<circle cx="630.5" cy="294.3" r="3.2" fill="#0f172a" stroke="#ffffff" stroke-width="1"/>
+<circle cx="711.3" cy="355.9" r="3.2" fill="#0f172a" stroke="#ffffff" stroke-width="1"/>
+<text x="497.7" y="295.9" font-size="9.5" font-weight="600" fill="#b91c1c">q = e^(iπ/3) aliases (0.042 mean)</text>
+<polyline fill="none" stroke="#2563eb" stroke-width="2.6" points="300.6,310.8 156.9,109.7 155.6,85.8 147.1,81.4 145.9,77.4 143.0,75.5"/>
+<circle cx="300.6" cy="310.8" r="5" fill="#ffffff" stroke="#2563eb" stroke-width="2"/>
+<text x="308.6" y="314.8" font-size="9.5" font-weight="600" fill="#1d4ed8">init γ=0.600</text>
+<circle cx="143.0" cy="75.5" r="6" fill="#2563eb" stroke="#ffffff" stroke-width="1.5"/>
+<text x="152.0" y="79.5" font-size="9.5" font-weight="700" fill="#1d4ed8">learned γ=0.227 (R²=0.978)</text>
+<text x="400.0" y="386" text-anchor="middle" class="axis-label">Deformation Angle γ (q = e^(iγ), radians)</text>
+<text x="19" y="200.0" text-anchor="middle" transform="rotate(-90 19 200.0)" class="axis-label">Test R² (Normalized Bundle Twist)</text>
+</svg>

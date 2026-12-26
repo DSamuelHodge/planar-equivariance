@@ -1,0 +1,197 @@
+\documentclass[11pt]{article}
+
+\usepackage[margin=1in]{geometry}
+\usepackage{amsmath,amssymb,amsthm,bm}
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage{hyperref}
+\usepackage{xcolor}
+\usepackage{microtype}
+
+\hypersetup{
+  colorlinks=true,
+  linkcolor=blue!60!black,
+  citecolor=blue!60!black,
+  urlcolor=blue!60!black
+}
+
+\title{\textbf{Diagrammatic Equivariance Without Spherical Harmonics:\\
+Matrix-Free Classical Intertwiners and Differentiable $U_q(\mathfrak{sl}_2)$ Symmetry Learning}}
+
+\author{Derrick Samuel Hodge\\
+\texttt{https://github.com/DSamuelHodge/planar-equivariance}}
+
+\date{December 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Group-equivariant neural networks typically rely on either dense weight-space intertwiner projectors---whose memory scales as $O(n^{2(k+l)})$ and becomes intractable beyond small dimensions or tensor ranks---or spherical-harmonic Clebsch--Gordan pipelines specialized to $O(3)/SE(3)$. We present \texttt{planar-equivariance} (\texttt{planar\_eq}), a unified diagrammatic PyTorch engine spanning both classical matrix groups ($O(n), SO(n), Sp(n), S_n$) at arbitrary dimension $n$ and the continuous quantum-group deformation $U_q(\mathfrak{sl}_2)$ in its $n=2$ Temperley--Lieb / Kauffman-bracket sector.
+
+First, for classical groups, we factorize each basis diagram into input permutations, a planar core (adjacent contractions, sparse $n!$-term Levi-Civita tuples, or partition merges/splits), and output permutations, eliminating dense intertwiners via pool-before-planar readouts and rank-batched common-subexpression elimination (Double-CSE). On an NVIDIA Tesla T4 GPU, native Cartesian $O(3)$ elasticity maps ($4\to 2, C=4$) run \textbf{94.6$\times$ faster} than \texttt{e3nn} ($3.41$\,ms vs.\ $322.32$\,ms), $4\to 4$ maps ($C=32$) gain \textbf{1.68$\times$ speed and $-51\%$ VRAM} from Double-CSE, QM7b CCSD polarizability ($\nu=3$ ACE) reaches \textbf{$R^2=0.9875$ at 3.98$\times$ faster} than MACE-style \texttt{e3nn}, rMD17 ethanol achieves \textbf{12.55\,meV / 49.30\,meV/\AA} at \textbf{1.44$\times$ faster}, and $Sp(6)$ Hamiltonian flows maintain $1.76\times 10^{-5}$ equivariance error under non-orthogonal canonical squeezes.
+
+Second, for $U_q(\mathfrak{sl}_2)$, we construct branch-cut-free differentiable braid generators ($\check{R}=AI+A^{-1}U_{\mathrm{TL}}$ and strictly unitary projector gates $U(\theta)=e^{-i\theta P_0}$ for real $q>0$) paired with a batched-SVD, hybrid-scan matrix product state (\texttt{MPSQuantumPlanarVQE}) scaling to $L=128$ spins with exact complex \texttt{SafeSVD} adjoints, Vidal $\Gamma\Lambda$ truncation, and $S^z$ block-diagonal SVD. Minimizing an MPO-based eigenvalue residual $\|(H(q)-E(q))|\psi_0\rangle\|^2/\|\psi_0\|^2$ recovers unknown $q=e^{\log r + i\gamma}$ from a \emph{single} ground state across gapped, isotropic ($q=1$), and critical root-of-unity regimes (including Jordan-block points with $\kappa(V)>10^8$) to $<2.2\times 10^{-8}$ error with zero $H\psi$ action labels.
+
+Third, lifting $U_q(\mathfrak{sl}_2)$ to 3D chiral topology via Fibonacci-sphere braid projections (\texttt{KauffmanBraidReadout}), we show that making $q$ learnable resolves the phase-aliasing bottleneck of fixed roots of unity. On continuous 3-strand bundle twist regression ($[-2.5\pi,+2.5\pi]$), a \emph{single} learned $q$ (5 features, $\gamma:0.600\to 0.383$) achieves \textbf{$R^2=0.986\pm 0.006$}, beating frozen $q=e^{i\pi/3}$ ($0.042$), a $3\times$ frozen multi-$q$ grid (13 features, $0.798$), and local $O(3)/SE(3)$ baselines ($-0.086/-0.266$). On a Reidemeister-hardened equal-arclength, equal-curvature unknot benchmark ($u(3_1)=1$), local $O(3)/SE(3)$ collapse to chance ($49.2\%/52.5\%$) while learned $q=e^{i\gamma}$ reaches \textbf{$100.0\%\pm 0.0\%$} ($\gamma=0.549$). On an expanded public RCSB cryo-EM amyloid fibril atlas (74 PDBs, 136 stacks, 5 families, 8 real right-handed stacks; 5-fold PDB-grouped CV), learnable-$q$ Kauffman--Jones readouts cut signed helical twist MAE from \textbf{$0.470\pm 0.111^\circ$} (apples-to-apples extended-bundle $SE(3)$, $R^2=0.256$) to \textbf{$0.130\pm 0.038^\circ$} (Hybrid, $R^2=0.954$, Wilcoxon $p=1.52\times 10^{-8}$) and \textbf{$0.123\pm 0.023^\circ$} (Kauffman-only, $R^2=0.942$, $\gamma=0.348$, $p=2.66\times 10^{-8}$), while transparently reporting that fold-level family classification ($p=0.118$) and short uncrossed 12-residue \texttt{NAC\_71--82} peptide pairs are dominated by local $SE(3)$ geometry.
+\end{abstract}
+
+\section{Introduction}
+Two structural bottlenecks limit modern equivariant deep learning. First, general-group constraint solvers such as \texttt{EMLP}~\cite{finzi2021practical} construct dense weight-space projectors of size $(n^{k+l})\times (n^{k+l})$, incurring an $O(n^{2(k+l)})$ memory wall: for single-precision \texttt{float32}, rank $4\to 4$ requires $16.0$\,GB at $n=4$, $10.5$\,TB at $n=6$, and $1.05$\,PB at $n=8$; rank $5\to 4$ hits $256$\,GB already at $n=4$. Second, spherical-harmonic architectures such as \texttt{e3nn}~\cite{geiger2022e3nn}, NequIP~\cite{batzner2022nequip}, and MACE~\cite{batatia2022mace} avoid dense projectors via Clebsch--Gordan tensor products, but remain specialized to $O(3)/SE(3)$ and pay substantial transform overhead for high-order Cartesian tensors (such as 4th-order elasticity $C_{ijkl}$), without generalizing naturally to symplectic ($Sp(n)$), permutation ($S_n$), or quantum-group ($U_q(\mathfrak{sl}_2)$) symmetries.
+
+We address both bottlenecks with a single abstraction: \emph{planar category morphisms executed matrix-free}. Our contributions span three experimental pillars:
+\begin{enumerate}
+  \item \textbf{Matrix-free classical intertwiners ($O(n), SO(n), Sp(n), S_n$).} Arbitrary-$n$ diagram factorization, rank-batched Double-CSE, pool-before-planar readouts, Brauer-quotient conditioning, and Born-stable elasticity (\texttt{voigt\_psd\_square}).
+  \item \textbf{Differentiable $U_q(\mathfrak{sl}_2)$ and parallel-scan MPS.} Branch-cut-free Kauffman primitives, strictly unitary projector gates for real $q>0$, batched-SVD hybrid-scan MPS scaling to $L=128$, and exact non-Hermitian MPO eigenvalue residuals that recover unknown $q$ from a single ground state even at ill-conditioned root-of-unity Jordan blocks.
+  \item \textbf{Learnable-$q$ chiral topology and cryo-EM transfer.} Lifting $U_q(\mathfrak{sl}_2)$ to 3D space curves and bundles via Fibonacci-sphere projections, demonstrating topological Nyquist tuning on synthetic braids, Reidemeister-hardened $u(3_1)=1$ unknots, and a 74-PDB / 136-stack public RCSB cryo-EM amyloid atlas, paired with honest negative scoping on short uncrossed peptides and family classification.
+\end{enumerate}
+
+\paragraph{Scope and Framing.}
+Classical matrix-free layers support arbitrary dimension $n$. The \texttt{planar\_eq.quantum} module specifically targets the $n=2$ Temperley--Lieb / Kauffman-bracket sector ($U_q(\mathfrak{sl}_2)$), where Laurent-polynomial primitives avoid $1/(q-q^{-1})$ poles and basis dimensions follow the Catalan numbers $C_{(k+l)/2}$; higher-rank BMW and $q$-Hecke extensions are left for future work. Biological evaluations position \texttt{planar\_eq.quantum.bio} strictly as \emph{chiral topological machine learning} paired with 3D $SE(3)$ geometry (not quantum-anyon biology), and all peptide-capping rankings are in-silico hypotheses requiring MD refinement and wet-lab validation.
+
+\section{Matrix-Free Classical Diagrammatic Engine}
+Each intertwiner basis diagram $\pi$ mapping $(\mathbb{R}^n)^{\otimes k}\to(\mathbb{R}^n)^{\otimes l}$ is factorized as
+\begin{equation}
+  \pi = \sigma_{\mathrm{out}} \circ \mathrm{planar\_core} \circ \sigma_{\mathrm{in}},
+\end{equation}
+operating directly on tensors in $(B, C, n, \dots, n)$ layout without materializing dense $(n^l, n^k)$ matrices. For $SO(n)$, Levi-Civita contractions sum over precomputed sparse $n!$-term index/sign tuples. Finite-$n$ syzygy pruning eliminates linear dependencies (e.g., $105\to 91$ diagrams for $O(3)$ $4\to 4$).
+
+\paragraph{Rank-Batched Double-CSE and Pool-Before-Planar.}
+Grouping diagrams by intermediate bottleneck rank collapses per-diagram Python loops into a single fused BLAS \texttt{matmul} per rank. On T4 hardware, \texttt{use\_bottleneck\_cse="auto"} activates CSE when $\text{num\_basis}\ge 20$ ($O(3)$ $4\to 4$, $C=32$: $9.13\to 5.45$\,ms, \textbf{1.68$\times$ faster}, $46.4\to 22.9$\,MB VRAM, \textbf{$-51\%$}), while keeping single-stack execution when $\text{num\_basis}<20$ ($4\to 2$, 15 diagrams fit inside L2 cache: $1.74$ vs.\ $2.92$\,ms). For global molecular and crystal tensors, linearity of $\mathcal{L}$ yields
+\begin{equation}
+  \sum_{a=1}^{N} \mathcal{L}\big(g_a(\mathrm{inv}_a) T_a\big) \equiv \mathcal{L}\!\left(\sum_{a=1}^{N} g_a(\mathrm{inv}_a) T_a\right),
+\end{equation}
+cutting peak activation memory on 4th-order elasticity from $610$\,MB to $70.9$\,MB with zero loss of equivariant expressivity.
+
+\paragraph{Brauer-Quotient Conditioning and Born Stability.}
+Restricting the Brauer basis to symmetric subspaces removes nullity and improves Gram conditioning: for $O(3)$, $\mathrm{STF}_4\to \mathbb{V}_4$ collapses $105\to 1$ ($\kappa=1.00$), $\mathrm{Sym}^4\to \mathbb{V}_4$ collapses $105\to 5$ ($\kappa=4.60$), and $\mathrm{MinorSym}_4\to \mathbb{V}_4$ collapses $105\to 11$ ($\kappa=13.70$). For elasticity, \texttt{voigt\_psd\_square} contracts directly in 4-index Cartesian space (\texttt{einsum("...ijpq,...pqkl->...ijkl", M, M)}), implicitly applying exact orthonormal Mandel shear weights while guaranteeing $O(n)$ equivariance ($10^{-12}$ in \texttt{float64}) and positive-definite $6\times 6$ Voigt eigenvalues ($C\succeq 0$).
+
+\section{Differentiable $U_q(\mathfrak{sl}_2)$ and Parallel-Scan MPS}
+From trainable scalars $(\log r, \gamma)$, we construct $q=e^{\log r+i\gamma}$ and branch-cut-free $A=\exp(\tfrac{1}{2}(\log r+i\gamma))$, with bilinear pairings $\mathrm{cap}=\bigl(\begin{smallmatrix}0&q^{1/2}\\-q^{-1/2}&0\end{smallmatrix}\bigr)=-\mathrm{cup}^T$ satisfying both snake identities holomorphically for all $q\in\mathbb{C}^\times$, and Kauffman braiding $\check{R}=AI+A^{-1}U_{\mathrm{TL}}$~\cite{kauffman1987state,pasquier1990common}. Because $\check{R}$ is non-unitary on $\mathbb{C}^{2\otimes L}$ for $q\neq\pm 1$, \texttt{gate\_mode="unitary"} introduces the strictly unitary $U_q(\mathfrak{su}(2))$-equivariant projector gate $U(\theta)=e^{-i\theta P_0}=I+\frac{e^{-i\theta}-1}{d}U_{\mathrm{TL}}$ (for real $q>0$, $\|UU^\dagger-I\|<10^{-14}$), applied in $4\chi^2$ MACs via its rank-1 structure.
+
+In \texttt{MPSQuantumPlanarVQE}, the open-boundary chain resides in a static $(L,\chi,2,\chi)$ tensor; even/odd brickwork layers apply all bonds in two batched \texttt{safe\_svd} calls with Lorentzian broadening~\cite{liao2019differentiable} and exact complex diagonal phase adjoints~\cite{wan2019automatic}, supporting Vidal $\Gamma\Lambda$ truncation and exact $S^z$ block-diagonal SVD. Environment scans auto-dispatch on T4: fused Left+Right Kogge--Stone ($\chi\le 8$, $7.0\times$--$18.3\times$ vs.\ sequential), Hybrid Blocked ($9\le\chi\le 16$, $6.81\times$ at $L=64,\chi=12$), and normalized sequential $O(L\chi^3)$ ($\chi>16$).
+
+For critical unit-circle $q=e^{i\gamma}$ (non-Hermitian $\mathcal{PT}$-symmetric XXZ chains), we construct an exact bond-dimension-5 MPO for $H(q)-E(q)I$ and minimize the residual $\|(H(q)-E(q))|\psi_0\rangle\|^2/\|\psi_0\|^2$, where $E(q)$ preserves the complex Rayleigh quotient via biorthogonal overlap. Avoiding eigenvector inversion keeps gradients smooth even at root-of-unity Jordan blocks ($\gamma=\pi/2, \pi/3, \pi/4$, where $\kappa(V)\approx 1.5\times 10^8$--$8.2\times 10^8$).
+
+\section{Learnable-$q$ Chiral Topology and Braid Readouts}
+For a 3D curve or $m$-strand bundle, we project onto $M=16$ antipodal-closed Fibonacci-sphere directions, extract signed transverse crossings, and evaluate the exact categorical quantum trace $\operatorname{tr}_q(B)=\operatorname{Tr}((-K)^{\otimes m}B)$ and writhe-normalized Jones polynomial $V_K(q)$~\cite{kauffman1987state}. Setting \texttt{include\_writhe\_feature=False} isolates the pure quantum-braid chirality signal: $|V_{3_1}(q)-V_{\overline{3_1}}(q^{-1})|=7.20\times 10^{-16}$, whereas at $q=1$ mirror knots collapse identically ($\operatorname{tr}_1(3_1)=\operatorname{tr}_1(\overline{3_1})=2$).
+
+\paragraph{Topological Nyquist Tuning.}
+A fixed root of unity (e.g., $q=e^{i\pi/3}$) imposes a fixed phase period in crossing count, causing phase aliasing across wide twist ranges ($[-2.5\pi,+2.5\pi]$). Differentiating through $q=e^{i\gamma}$ allows gradient descent to tune $\gamma$ directly into the injective Nyquist band ($\gamma: 0.600\to 0.383$ on synthetic 3-strand bundles; $\gamma\in[0.348,0.445]$ on real cryo-EM amyloid fibrils; Figure~\ref{fig:nyquist}).
+
+\begin{figure}[t]
+  \centering
+  % Convert SVG to PDF for pdflatex/arXiv compilation: inkscape --export-type=pdf
+  \fbox{\parbox{0.92\linewidth}{\centering\vspace{0.6em}
+  \small Vector SVG generated at \texttt{paper/figures/fig1\_gamma\_nyquist\_phase\_unwrap.svg}\vspace{0.6em}}}
+  \caption{\textbf{Topological Nyquist tuning on 3-strand bundle twist (Phase 2 Task b).} Fixed $\gamma$ sweep of test $R^2$ across $[0.10, \pi/2]$ overlaid with the gradient-descent trajectory ($\gamma: 0.600\to 0.383$, $R^2=0.986$, 5 features), frozen $q=e^{i\pi/3}$ ($R^2=0.042$), and a $3\times$ frozen multi-$q$ ensemble ($\{\pi/6,\pi/3,\pi/2\}$, 13 features, $R^2=0.798$).}
+  \label{fig:nyquist}
+\end{figure}
+
+\paragraph{Reidemeister-Hardened Unknots ($u(3_1)=1$).}
+To prevent trivial separation by crossing count or local curvature, Task (c-hard) exploits the trefoil's unknotting number $u(3_1)=1$: both classes share the same parametric trefoil ($\text{hand}\in\{-1,+1\}$) and receive the \emph{exact same} Gaussian $z$-bump $1-3\exp(-\tfrac{1}{2}((t-t_c)/0.35)^2)$ centered at one of the 6 crossings (flipping one crossing sign to produce a verified unknot $0_1$ with vertical gap $0.152$--$0.305$) or one of the 3 crossing-free midpoints (preserving $3_1$ with gap $0.264$--$0.304$). Both are uniformly arclength-resampled ($L=2\pi$), perturbed with Gaussian 3D noise ($0.025$), and randomly rotated in $SO(3)$, matching arclength ($0.21\%$), mean curvature ($2.1\%$), and projected crossings ($2.2\%$; Figure~\ref{fig:unknot}).
+
+\begin{figure}[t]
+  \centering
+  \fbox{\parbox{0.92\linewidth}{\centering\vspace{0.6em}
+  \small Vector SVG generated at \texttt{paper/figures/fig2\_hardened\_unknot\_u31.svg}\vspace{0.6em}}}
+  \caption{\textbf{Reidemeister-hardened knot vs.\ unknot ($u(3_1)=1$, Phase 2 Task c-hard).} Crossing-free midpoint bump ($3_1$, signs $[-1,-1,-1]$) vs.\ single crossing-switched bump ($0_1$, signs $[-1,+1,-1]$) with matched arclength, curvature, and crossing count, alongside 3-seed test accuracies with \texttt{include\_writhe\_feature=False}.}
+  \label{fig:unknot}
+\end{figure}
+
+\section{Experiments}
+
+\subsection{Pillar 1: Classical Matrix-Free Suite \& Real Chemistry/Materials (T4 GPU)}
+Table~\ref{tab:classical} summarizes T4 GPU benchmarks across continuum elasticity, turbulence closure~\cite{ling2016reynolds}, symplectic Hamiltonian dynamics, QM7b LR-CCSD polarizability~\cite{wilkins2019accurate}, Materials Project DFT elasticity~\cite{dejong2015charting}, and revised MD17 conservative potentials~\cite{christensen2020role}. Across all 13 CPU checks spanning $O(n), SO(n), Sp(n), S_n$, \texttt{float32} equivariance errors lie in $[4.77\times 10^{-7}, 2.38\times 10^{-6}]$.
+
+\begin{table}[t]
+\centering
+\caption{\textbf{Classical matrix-free performance vs.\ baselines (NVIDIA Tesla T4 GPU).} Speedups are relative to the paired baseline in each task.}
+\label{tab:classical}
+\small
+\begin{tabular}{@{}llrrl@{}}
+\toprule
+Task / Benchmark & Model & Speed (ms) & Speedup & Key Accuracy / Property \\
+\midrule
+$O(3)$ $4\to 2$ ($C=4$) & \texttt{planar\_eq} vs.\ \texttt{e3nn} & \textbf{3.41} vs.\ 322.32 & \textbf{94.6$\times$} & Exact 240-param parity \\
+$O(3)$ $4\to 4$ ($C=32$) & Double-CSE vs.\ naive & \textbf{5.45} vs.\ 9.13 & \textbf{1.68$\times$} & $-51\%$ VRAM ($46.4\to 22.9$\,MB) \\
+CFD Closure (vs.\ TBNN) & Realizable Planar & \textbf{3.10} vs.\ 3.53 & 1.14$\times$ & $R^2=0.9997$, $0.0\%$ Lumley viol. \\
+$Sp(6)$ Squeeze Flow & \texttt{SymplecticPlanarFlow} & 1.07 (MLP 0.39) & --- & $R^2=0.9923$, err $1.76\times 10^{-5}$ \\
+QM7b CCSD ($\nu=3$ ACE) & \texttt{planar\_eq} vs.\ \texttt{e3nn} & \textbf{24.60} vs.\ 97.86 & \textbf{3.98$\times$} & RMSE \textbf{1.037} ($R^2=\mathbf{0.9875}$) vs.\ 1.276 \\
+MP Elasticity ($\nu=3$ ACE) & \texttt{planar\_eq} vs.\ \texttt{e3nn} & \textbf{47.67} vs.\ 162.76 & \textbf{3.41$\times$} & MAE \textbf{5.36}\,GPa ($R^2=0.8038$) \\
+rMD17 Ethanol ($\nu=3$) & \texttt{planar\_eq} vs.\ \texttt{e3nn} & \textbf{69.69} vs.\ 100.14 & \textbf{1.44$\times$} & E \textbf{12.55}\,meV, F \textbf{49.30}\,meV/\AA \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Pillar 2: Differentiable $U_q(\mathfrak{sl}_2)$ Discovery \& MPS Scaling}
+Minimizing the MPO eigenvalue residual from a \emph{single} ground state ($L=4$, zero $H\psi$ action labels) recovers all 7 tested regimes (gapped $q=2.0, 3.3$; isotropic $q=1.0$; critical $\gamma=\pi/3, \pi/2, 2\pi/3, -\pi/3$) to parameter errors $5.43\times 10^{-10}$--$2.19\times 10^{-8}$ and residuals $3.73\times 10^{-18}$--$2.18\times 10^{-16}$. At severe root-of-unity Jordan blocks ($\gamma=\pi/2, \pi/3, \pi/4$, $\kappa(V)\in[1.51\times 10^8, 8.17\times 10^8]$), residual optimization remains smooth (error $4.65\times 10^{-8}$--$4.30\times 10^{-7}$, $\max|\nabla|=0.295$--$0.386$, identical with or without clipping). Near $q\to 1$ ($L=8,\chi=4,\text{depth}=2$), all gradients stay finite down to exact $\gamma=0.0$. On T4 GPU, \texttt{MPSQuantumPlanarVQE} achieves $7.0\times$--$18.3\times$ speedup over sequential loops at $\chi=8$ ($L=32$--$128$) and $6.81\times$ at $L=64,\chi=12$ via Hybrid Blocked scan. On CPU at $L=128,\chi=6$, Hybrid Blocked reaches $54.80$\,ms ($3.50\times$ vs.\ sequential, $2.30\times$ vs.\ Kogge--Stone) with zero NaNs.
+
+\subsection{Pillar 3: Chiral Topology & Real Cryo-EM Amyloid Atlas}
+Table~\ref{tab:phase2} presents all Phase 2 synthetic chiral topology ablations (3 seeds, \texttt{include\_writhe\_feature=False}), including z-scored local baselines, the $3\times$ frozen multi-$q$ ensemble, and Reidemeister-hardened Task (c-hard).
+
+\begin{table}[t]
+\centering
+\caption{\textbf{Phase 2 synthetic chiral topology ablations (3 seeds, \texttt{include\_writhe\_feature=False}).} A single 5-feature learned $q$ outperforms a 13-feature $3\times$ frozen grid on continuous twist by $+0.188\,R^2$ and hits $100\%$ on hardened $u(3_1)=1$ unknots where local $O(3)/SE(3)$ collapse to chance.}
+\label{tab:phase2}
+\small
+\begin{tabular}{@{}lcccc@{}}
+\toprule
+Model & Feats & (a) Trefoil $3_1$ vs.\ $\overline{3_1}$ & (b) Bundle Twist $R^2$ & (c-hard) $u(3_1)=1$ Unknot \\
+\midrule
+Local $O(3)$ (z-scored) & 6 & $26.0\%\pm 3.9\%$ & $-7.040\pm 1.029$ & $49.2\%\pm 2.4\%$ \\
+Local $SE(3)$ (z-scored) & 8 & $47.9\%\pm 2.9\%$ & $-0.776\pm 0.078$ & $52.5\%\pm 2.0\%$ \\
+\texttt{Kauffman} ($q=1$, frozen) & 5 & $56.2\%\pm 0.0\%$ & $-0.039\pm 0.024$ & $61.7\%\pm 4.2\%$ \\
+\texttt{Kauffman} ($q=e^{i\pi/3}$, frozen) & 5 & $100.0\%\pm 0.0\%$ & $0.042\pm 0.039$ & $78.3\%\pm 2.4\%$ \\
+Multi-$q$ frozen ($\pi/6,\pi/3,\pi/2$) & 13 & $100.0\%\pm 0.0\%$ & $0.798\pm 0.022$ & $100.0\%\pm 0.0\%$ \\
+\midrule
+\textbf{\texttt{Kauffman} ($q=e^{i\gamma}$, learned)} & \textbf{5} & $\mathbf{100.0\%\pm 0.0\%}$ & $\mathbf{0.986\pm 0.006}$ & $\mathbf{100.0\%\pm 0.0\%}$ \\
+\textbf{\texttt{Kauffman} (complex $q$, learned)} & \textbf{5} & $\mathbf{100.0\%\pm 0.0\%}$ & $\mathbf{0.986\pm 0.002}$ & $\mathbf{99.2\%\pm 1.2\%}$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Table~\ref{tab:phase3} and Figure~\ref{fig:cryoem} evaluate real public RCSB cryo-EM amyloid fibrils: 81 verified entries (SHA-256 pinned in \texttt{benchmarks/data/pdb\_manifest.json}), yielding \textbf{74 extracted PDBs / 136 protofilament stacks} across $\alpha$-synuclein (22/40), tau (18/29), A$\beta$ (14/26), TDP-43 (8/12), and IAPP/amylin (12/29), with measured twist in $[-4.153^\circ, +2.004^\circ]$/layer including \textbf{8 real right-handed stacks} (\texttt{6SHS}, \texttt{7PY2}, \texttt{8CG3}, \texttt{8CGG}, \texttt{8CGH}, \texttt{8EZD}). Crucially, \texttt{extend\_helical\_bundle} propagates purely from each PDB's deposited rigid transform (no external twist label), and \texttt{SE(3) only (ext bundle)} receives the \emph{exact same} extended $(3,20,3)$ bundle coordinates as \texttt{KauffmanBraidReadout}.
+
+\begin{table}[t]
+\centering
+\caption{\textbf{Phase 3 real RCSB cryo-EM amyloid atlas (74 PDBs / 136 stacks, 5-fold PDB-grouped CV).} Paired PDB-clustered Wilcoxon signed-rank tests (10,000 bootstrap resamples): Task A2 \texttt{Kauffman only} vs.\ \texttt{SE(3) ext} $\Delta=-0.343^\circ$ ($p=2.66\times 10^{-8}$); \texttt{Hybrid(ext)} vs.\ \texttt{SE(3) ext} $\Delta=-0.339^\circ$ ($p=1.52\times 10^{-8}$); \texttt{Kauffman only} vs.\ \texttt{Hybrid(ext) $q=1$} $\Delta=-0.221^\circ$ ($p=2.89\times 10^{-6}$). Task A1 \texttt{Hybrid(raw)} vs.\ \texttt{SE(3) raw}: $+6.62$\,pp ($p=0.118$, n.s.).}
+\label{tab:phase3}
+\small
+\begin{tabular}{@{}lcccc@{}}
+\toprule
+Model & A1: 5-Fam Acc (Fold) & A2: Twist MAE ($^\circ$/layer) & A2 $R^2$ & Learned $\gamma$ \\
+\midrule
+\texttt{SE(3) only (raw stack)} & $78.0\%\pm 4.0\%$ & $0.787\pm 0.134$ & $-0.214$ & --- \\
+\texttt{SE(3) only (ext bundle)} & $82.4\%\pm 7.9\%$ & $0.470\pm 0.111$ & $0.256$ & --- \\
+\texttt{Hybrid(ext) + $q=1$} (frozen) & $81.6\%\pm 6.4\%$ & $0.344\pm 0.166$ & $0.491$ & --- \\
+\texttt{Hybrid(ext) + $q=e^{i\pi/3}$} (frozen) & $75.4\%\pm 6.0\%$ & $0.342\pm 0.134$ & $0.546$ & --- \\
+\midrule
+\textbf{\texttt{Hybrid(ext) + $q=e^{i\gamma}$}} & $75.7\%\pm 5.0\%$ & $\mathbf{0.130\pm 0.038}$ & $\mathbf{0.954}$ & $0.445$ \\
+\textbf{\texttt{Hybrid(raw) + $q=e^{i\gamma}$}} & $\mathbf{84.3\%\pm 5.3\%}$ & $0.194\pm 0.067$ & $0.875$ & $0.420$ \\
+\textbf{\texttt{Kauffman only ($q=e^{i\gamma}$)}} & $51.8\%\pm 7.1\%$ & $\mathbf{0.123\pm 0.023}$ & $\mathbf{0.942}$ & $0.348$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[t]
+  \centering
+  \fbox{\parbox{0.92\linewidth}{\centering\vspace{0.6em}
+  \small Vector SVG generated at \texttt{paper/figures/fig3\_cryoem\_twist\_scatter.svg}\vspace{0.6em}}}
+  \caption{\textbf{Real cryo-EM out-of-fold predicted vs.\ measured signed helical twist (74 PDBs / 136 stacks).} Apples-to-apples comparison on identical extended $(3,20,3)$ bundles: \texttt{SE(3) only (ext bundle)} ($R^2=0.256$, MAE $0.470^\circ$) vs.\ \texttt{Hybrid(ext)+$q=e^{i\gamma}$} ($R^2=0.954$, MAE $0.130^\circ$, $\gamma=0.445$). Diamonds mark all 8 real right-handed stacks.}
+  \label{fig:cryoem}
+\end{figure}
+
+\paragraph{Honest Negative Scoping (Task B).}
+On short, un-extended 12-residue $\alpha$-synuclein \texttt{NAC\_71--82} strand pairs from \texttt{6CU7} (0--1 projected crossings, explicit in-silico geometric proxy score rather than experimental $\Delta G$), local \texttt{SE(3)} already saturates ranking (Spearman $\rho=+0.973$, pairwise $100.0\%$, Hybrid $+0.975$, Kauffman-only $+0.293$). Combined with Task A1, this defines a sharp regime boundary: learnable-$q$ Kauffman--Jones readouts excel specifically on \emph{global twist, chirality, and multi-crossing topology}, not short uncrossed fragments or fold-identity cues.
+
+\section{Limitations and Future Work}
+(i) Extending \texttt{planar\_eq.quantum} beyond $n=2$ Temperley--Lieb to BMW / $q$-Hecke algebras unlocks higher-rank quantum equivariance. (ii) Fusing the Hybrid Blocked MPS in-chunk sweep in Triton/Inductor will push its sweet spot below $\chi=8$ and past $\chi=16$. (iii) T4 GPU head-to-head runs for rMD17 aspirin vs.\ \texttt{e3nn}, T4 \texttt{sz\_block} vs.\ \texttt{dense} SVD crossover calibration, and experimental MD/wet-lab validation for Task B peptides remain open follow-ups.
+
+\section{Conclusion and Reproducibility}
+Matrix-free planar diagrammatics unify classical tensor equivariance ($O(n), SO(n), Sp(n), S_n$) and differentiable $U_q(\mathfrak{sl}_2)$ symmetry learning within a single lightweight PyTorch engine. All code, pinned 81-PDB SHA-256 manifest, fixed random seeds, unit tests (124 passing), and checked-in JSON metrics are available at \url{https://github.com/DSamuelHodge/planar-equivariance} and verified via \texttt{python scripts/reproduce\_paper.py --check}.
+
+\bibliographystyle{plain}
+\bibliography{refs}
+
+\end{document}
