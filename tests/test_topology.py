@@ -154,3 +154,29 @@ def test_kauffman_braid_readout_q_vs_q1_and_autograd():
     loss.backward()
     assert m_uc.gamma.grad is not None and torch.isfinite(m_uc.gamma.grad)
     assert m_uc.gamma.grad.abs().item() > 0.0
+
+
+def test_hardened_unknot_generator_matched_geometry():
+    import sys
+    from pathlib import Path
+    root = Path(__file__).resolve().parent.parent
+    if str(root) not in sys.path:
+        sys.path.insert(0, str(root))
+    from benchmarks.bench_phase2_hardened_unknot import make_hardened_knot_or_unknot
+
+    rng = torch.Generator().manual_seed(123)
+    k = make_hardened_knot_or_unknot(True, 40, rng, noise=0.0, apply_so3=False)
+    u = make_hardened_knot_or_unknot(False, 40, rng, noise=0.0, apply_so3=False)
+
+    def _stats(pts):
+        d = torch.roll(pts, -1, 0) - pts
+        l = d.norm(dim=-1)
+        un = d / l.unsqueeze(-1)
+        curv = torch.acos((un * torch.roll(un, -1, 0)).sum(-1).clamp(-1, 1))
+        return l.sum().item(), curv.mean().item()
+
+    lk, kk = _stats(k)
+    lu, ku = _stats(u)
+    assert abs(lk - 2.0 * math.pi) < 1e-10
+    assert abs(lu - 2.0 * math.pi) < 1e-10
+    assert abs(kk - ku) < 0.01

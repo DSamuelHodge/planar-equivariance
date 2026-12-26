@@ -10,6 +10,7 @@ from planar_eq.quantum import (
     encode_bundle_pool_braids,
     extend_helical_bundle,
     extract_protofilament_stacks,
+    extract_se3_bundle_features,
     extract_se3_protofilament_features,
     fibonacci_sphere,
     parse_pdb_ca_chains,
@@ -78,3 +79,28 @@ def test_hybrid_se3_kauffman_net_forward_and_backward(tmp_path, mode):
     loss = out.pow(2).sum()
     loss.backward()
     assert all(p.grad is not None and torch.isfinite(p.grad).all() for p in net.parameters())
+
+
+def test_extract_se3_bundle_features_so3_invariant_and_chiral(tmp_path):
+    pdb_lh = tmp_path / "lh.pdb"
+    _write_synthetic_amyloid_pdb(pdb_lh, twist_deg=-2.2, rise=4.8, num_rungs=5)
+    s_lh = extract_protofilament_stacks(parse_pdb_ca_chains(pdb_lh), "LH", "alpha_syn", "test")[0]
+    b_lh = extend_helical_bundle(s_lh, num_layers=120)[:, ::6, :]
+    f_lh = extract_se3_bundle_features(b_lh)
+    assert f_lh.shape == (9,) and torch.isfinite(f_lh).all()
+
+    # Exact SO(3) rotation invariance
+    g = torch.Generator().manual_seed(7)
+    Q, _ = torch.linalg.qr(torch.randn(3, 3, generator=g, dtype=torch.float64))
+    if torch.linalg.det(Q).item() < 0:
+        Q[:, 0] = -Q[:, 0]
+    f_rot = extract_se3_bundle_features(torch.einsum("ski,ji->skj", b_lh, Q))
+    assert torch.allclose(f_lh, f_rot, atol=1e-11)
+
+    # Mirror reflection flips signed torsion (index 4) while keeping lengths/cosines/distances identical
+    b_refl = b_lh.clone()
+    b_refl[..., 2] = -b_refl[..., 2]
+    f_refl = extract_se3_bundle_features(b_refl)
+    assert torch.allclose(f_lh[[0, 1, 2, 3, 5, 6, 7, 8]], f_refl[[0, 1, 2, 3, 5, 6, 7, 8]], atol=1e-11)
+    assert torch.allclose(f_lh[4], -f_refl[4], atol=1e-11)
+    assert f_lh[4].abs().item() > 1e-5

@@ -329,7 +329,27 @@ A **single learned `q`** (`gamma: 0.6000 → 0.3833`) beats even a **3× hand-pi
 **Go/No-Go Signal — PASS (proceed to Phase 3):**
 - **Task (a):** Every chiral $q \neq 1$ model hits `100%`, while $q = 1$ (`56.2%`), local $O(3)$ (`32.3%`), and local $SE(3)$ (`52.1%`) collapse near chance.
 - **Task (b):** Learnable $q$ achieves **`R² = 0.986`** vs. frozen root-of-unity $q = e^{i\pi/3}$ (`0.042`, where periodicity wraps around across twist $[-2.5\pi, +2.5\pi]$), frozen $q=1$ (`-0.039`), and local $O(3)/SE(3)$ GNNs (`-0.086 / -0.266`). Gradient descent moved `gamma` from `0.6000` down to **`0.3833`** (away from low-order roots of unity $\pi/3 \approx 1.0472$, $\pi/5 \approx 0.6283$, train MSE `0.0063`) so the Kauffman–Jones phase unwinds injectively across the full twist range.
-- **Task (c) honest caveat:** All models saturated at `100%` because the synthetic trefoil and twisted unknot also differed in average crossing count and local curvature; harden with equal-arclength/equal-curvature Reidemeister-equivalent unknots before drawing knot-vs-unknot claims.
+- **Task (c) honest caveat:** All models saturated at `100%` because the synthetic trefoil and twisted unknot also differed in average crossing count and local curvature; hardened with equal-arclength/equal-curvature Reidemeister-equivalent unknots in **Task (c-hard)** below.
+
+### Task (c-hard) — Equal-Arclength, Equal-Curvature Reidemeister-Hardened Knot vs. Unknot
+
+`python benchmarks/bench_phase2_hardened_unknot.py` (3 seeds, `n_train=64`, `n_test=40`, `M=16` Fibonacci sphere, `include_writhe_feature=False`)
+
+Using the trefoil's unknotting number $u(3_1) = 1$, both classes start from the same parametric trefoil ($\text{hand} \in \{-1, +1\}$) and receive the **exact same** Gaussian $z$-bump `1 - 3 exp(-0.5 ((t - tc)/0.35)^2)`—centered at one of the **6 crossing points** for unknots $0_1$ (flipping exactly one crossing sign, verified `[-1, +1, -1]` with non-zero gap `0.152–0.305`) or one of the **3 crossing-free midpoints** for trefoils $3_1$ (preserving `[-1, -1, -1]` with gap `0.264–0.304`). Both classes are uniformly arclength-resampled ($L = 2\pi$ exact), perturbed with 3D noise (`0.025`), and randomly rotated in $SO(3)$.
+
+- **Post-noise test diagnostics:** arclength `6.5814` (knot) vs. `6.5955` (unknot, `0.21%` diff); mean curvature `0.6430` vs. `0.6565` (`2.1%` diff); mean projected crossings `5.29` vs. `5.41` (`2.2%` diff).
+
+| Model | Features | Test Acc (3 seeds) | Learned $\gamma$ |
+| :--- | :---: | :---: | :---: |
+| `Local O(3)` (z-scored) | 6 | `49.2% ± 2.4%` | — |
+| `Local SE(3)` (z-scored) | 8 | `52.5% ± 2.0%` | — |
+| `Kauffman q=fixed_1` (non-chiral) | 5 | `61.7% ± 4.2%` | — |
+| `Kauffman q=fixed_pi3` (frozen $e^{i\pi/3}$) | 5 | `78.3% ± 2.4%` | — |
+| `Multi-q frozen (3x)` ($\pi/6, \pi/3, \pi/2$) | 13 | `100.0% ± 0.0%` | — |
+| **`Kauffman q=unit_circle` (1 learned `q`)** | **5** | **`100.0% ± 0.0%`** | **`0.5493`** |
+| **`Kauffman q=complex` (1 learned `q`)** | **5** | **`99.2% ± 1.2%`** | **`0.5331`** |
+
+*Every local geometric baseline collapses to chance (`49.2% / 52.5%`), non-chiral $q=1$ drops to `61.7%`, and frozen $\pi/3$ aliases to `78.3%`, whereas a single learned $q$ converges directly to $\gamma \approx 0.549$ (matching the $\pi/6 \approx 0.524$ band discovered only by the 3× frozen grid) and reaches **`100.0% ± 0.0%`** with 2.6× fewer features.*
 
 ---
 
@@ -337,24 +357,45 @@ A **single learned `q`** (`gamma: 0.6000 → 0.3833`) beats even a **3× hand-pi
 
 > **Framing Guardrail:** `planar_eq.quantum.bio` is positioned strictly as a **chiral topological ML** readout paired with 3D `SE(3)` geometry (not quantum-anyon biology). Task B peptide rankings are **in-silico hypotheses** requiring downstream MD refinement and wet-lab validation (ThT fluorescence kinetics, cryo-EM, cellular toxicity, BBB permeability).
 
-### Task A — Real Public RCSB Cryo-EM Fibril Polymorphs (19 PDBs, 33 Protofilament Stacks)
+### Task A — Real Public RCSB Cryo-EM Amyloid Fibril Atlas (74 PDBs, 136 Protofilament Stacks, 5 Families)
 
-`python scripts/fetch_phase3_pdbs.py && python benchmarks/bench_phase3_fibrils.py`
+`python scripts/fetch_phase3_pdbs.py --expanded && python benchmarks/bench_phase3_fibrils.py`
 
-Strict **5-fold PDB-grouped cross-validation** (zero chain leakage across train and test) across:
-- **$\alpha$-synuclein (8 PDBs, 13 stacks):** `6CU7` (rod, `-0.95°/-0.99°`), `6CU8` (twister, `-1.93°/-1.87°`), `6H6B` (`-1.00°/-1.02°`), `6RT0` (`-0.80°`), `6RTB` (`-0.76°/-0.66°`), `6XYO` (`-1.43°`), `6XYP` (`-1.42°`), `6A6B` (`-0.72°`)
-- **Tau (6 PDBs, 9 stacks):** `5O3L` (AD PHF, `-1.20°`), `5O3T` (AD SF, `-1.02°/-1.01°`), `6GX5` (Pick narrow, `-0.71°`), `6NWP` (CTE I, `-1.17°/-1.19°`), `6NWQ` (CTE II, `-0.99°`), `6QJH` (snake, `-1.16°`)
-- **A$\beta$ (5 PDBs, 11 stacks):** `5OQV` (`-1.42°/-1.41°`), `7Q4B` (Type I, `-3.11°/-3.16°`), `7Q4M` (Type II, `-2.92°/-2.88°`), `6W0O` (`-0.84°/-0.81°`), **`6SHS` (meningeal A$\beta$40, `+2.00°` RH!)**
+> **Apples-to-Apples Note (Zero Target Leakage):** Raw cryo-EM PDB deposits contain 3–6 symmetry-unique rungs (~5–15° total twist). `extend_helical_bundle` propagates each protofilament purely from its deposited layer-to-layer rigid transform `(twist_deg, rise_angstrom)` (no external twist label) to a 120-layer (~57 nm) 3-strand cross-$\beta$ column bundle. For strict parity, **`SE(3) only (ext bundle)`** receives the **exact same extended `(3, 20, 3)` bundle coordinates** as `KauffmanBraidReadout` (via `extract_se3_bundle_features`), while **`SE(3) only (raw stack)`** is also reported for transparency.
 
-| Model | Task A1: 3-Family Acc (PDB-OOF) | Task A2: Twist MAE (deg/layer) | Learned $\gamma$ |
-| :--- | :---: | :---: | :---: |
-| `SE(3) only` (local geometry, z-scored) | `60.0% ± 29.1%` | `0.702 ± 0.464` | — |
-| `Hybrid + q=1 (frozen)` | `57.1% ± 28.6%` | `0.521 ± 0.385` | — |
-| `Hybrid + q=pi/3 (frozen)` | `60.0% ± 22.9%` | `0.459 ± 0.424` | — |
-| **`Hybrid + q=unit_circle` (learnable)** | **`71.4% ± 23.9%`** | `0.490 ± 0.385` | `0.605` |
-| **`Kauffman only` (`unit_circle`, learnable)** | `60.6% ± 18.9%` | **`0.365 ± 0.498`** | **`0.467`** |
+Strict **5-fold PDB-grouped cross-validation** (zero chain leakage across train and test) spanning **5 disease-relevant families** (resolution $\le 4.2$ Å, pure single-protein fibrils; 7 of 81 downloaded PDBs had only 1–2 deposited rungs and were skipped cleanly):
+- **$\alpha$-synuclein:** 22 PDBs / 40 stacks
+- **Tau:** 18 PDBs / 29 stacks
+- **A$\beta$:** 14 PDBs / 26 stacks
+- **TDP-43:** 8 PDBs / 12 stacks
+- **IAPP / amylin:** 12 PDBs / 29 stacks
+- **Measured twist range:** `[-4.153°, +2.004°]` deg/layer, including **8 real right-handed cryo-EM stacks** across 6 PDBs (`6SHS`, `7PY2`, `8CG3`, `8CGG`, `8CGH`, `8EZD`).
 
-*Note: Raw PDB deposits contain 3–6 rungs (~5–15° total twist), so each protofilament's measured `(twist_deg, rise_angstrom)` is propagated via Rodrigues rotation to a 120-layer (~57 nm) cross-$\beta$ 3-strand column bundle before braid projection. On both synthetic (Phase 2) and real PDBs (Phase 3 Task A2), gradient descent moves $\gamma$ below $\pi/3$ (`0.383` and `0.467`), improving twist accuracy (**1.92× lower MAE** than `SE(3)`-only) and boosting 3-family polymorph accuracy by **+11.4 pp** (`60.0% → 71.4%`).* *(High fold std reflects small dataset size: $N=19$ PDBs / 33 stacks; expanding to larger PDB amyloid cohorts is a natural next step.)*
+| Model | Task A1: 5-Family Acc (Fold / OOF) | Task A2: Twist MAE (deg/layer) | Task A2 $R^2$ | Learned $\gamma$ |
+| :--- | :---: | :---: | :---: | :---: |
+| `SE(3) only (raw stack)` | `78.0% ± 4.0%` (`77.9%`) | `0.787 ± 0.134` | `-0.214` | — |
+| `SE(3) only (ext bundle)` *(apples-to-apples)* | `82.4% ± 7.9%` (`82.4%`) | `0.470 ± 0.111` | `0.256` | — |
+| `Hybrid(ext) + q=1 (frozen)` | `81.6% ± 6.4%` (`81.6%`) | `0.344 ± 0.166` | `0.491` | — |
+| `Hybrid(ext) + q=pi/3 (frozen)` | `75.4% ± 6.0%` (`75.7%`) | `0.342 ± 0.134` | `0.546` | — |
+| **`Hybrid(ext) + q=unit_circle` (learnable)** | `75.7% ± 5.0%` (`75.7%`) | **`0.130 ± 0.038`** | **`0.954`** | **`0.445`** |
+| **`Hybrid(raw) + q=unit_circle` (learnable)** | **`84.3% ± 5.3%` (`84.6%`)** | `0.194 ± 0.067` | `0.875` | `0.420` |
+| **`Kauffman only` (`unit_circle`, learnable)** | `51.8% ± 7.1%` (`52.2%`) | **`0.123 ± 0.023`** | **`0.942`** | **`0.348`** |
+
+**PDB-Clustered Paired Statistical Significance (10,000 bootstrap resamples over 74 independent PDB clusters):**
+
+| Comparison (A − B) | Mean $\Delta$ | 95% PDB-Clustered CI | Paired $t$ ($p_t$) | Wilcoxon $p$ |
+| :--- | :---: | :---: | :---: | :---: |
+| A1 Acc: `Hybrid(raw)` − `SE(3) raw` | `+6.62 pp` | `[-2.27, +16.03] pp` | `+1.58` (`0.118`) | `0.149` *(n.s.)* |
+| A1 Acc: `Hybrid(ext)` − `SE(3) ext` | `-6.62 pp` | `[-15.56, +2.19] pp` | `-0.95` (`0.346`) | `0.507` *(n.s.)* |
+| **A2 MAE: `Kauffman only` − `SE(3) raw`** | **`-0.656°`** | **`[-0.846, -0.483]`** | **`-7.01` (`9.78e-10`)** | **`2.26e-11`** |
+| **A2 MAE: `Kauffman only` − `SE(3) ext`** | **`-0.343°`** | **`[-0.522, -0.200]`** | **`-4.66` (`1.40e-05`)** | **`2.66e-08`** |
+| **A2 MAE: `Hybrid(ext)` − `SE(3) ext`** | **`-0.339°`** | **`[-0.516, -0.199]`** | **`-4.65` (`1.47e-05`)** | **`1.52e-08`** |
+| **A2 MAE: `Kauffman only` − `Hybrid(ext) q=1`** | **`-0.221°`** | **`[-0.366, -0.109]`** | **`-3.60` (`5.73e-04`)** | **`2.89e-06`** |
+
+*Key findings:*
+- **Signed twist & chirality (Task A2):** Even when given the **exact same 120-layer extended bundle coordinates**, `Kauffman only` (`0.123 ± 0.023°/layer`, `R² = 0.942`) and `Hybrid(ext) + q=unit_circle` (`0.130 ± 0.038°/layer`, **`R² = 0.954`**) cut MAE by **3.6–3.8×** over `SE(3) only (ext bundle)` (`0.470°/layer`, `R² = 0.256`; Wilcoxon $p \le 2.7 \times 10^{-8}$) and **2.6×** over frozen $q = e^{i\pi/3}$ (`0.342°/layer`). Remarkably, gradient descent on real cryo-EM fibrils converges to $\gamma = 0.348\text{–}0.445$—the **same topological Nyquist band** learned on synthetic 3-strand bundles ($\gamma = 0.383$).
+- **5-family fold classification (Task A1):** Expanding from 19 to 74 PDBs tightened fold std **~4×** (`± 23.9% → ± 5.0–7.9%`). Local backbone/fold features drive most family separation (`SE(3) ext` `82.4%`, `Hybrid(raw)` **`84.3%`**, `+6.6 pp` over raw `SE(3)` with $p = 0.118$, n.s.).
+- *(Original 19-PDB / 33-stack 3-family pilot remains reproducible via `python benchmarks/bench_phase3_fibrils.py --pilot`: `Hybrid + unit_circle` `71.4% ± 23.9%` on A1, `Kauffman only` `0.365 ± 0.498°/layer` vs. `SE(3) raw` `0.702 ± 0.464°/layer` on A2.)*
 
 ### Task B — In-Silico $\alpha$-Synuclein `NAC_71-82` RI-Peptide Capping Pilot (`6CU7`)
 
@@ -383,7 +424,8 @@ python benchmarks/bench_tbnn_baselines.py
 python benchmarks/bench_q_discovery.py
 python benchmarks/bench_phase1_nonhermitian.py
 python benchmarks/bench_phase2_chiral_knots.py
-python scripts/fetch_phase3_pdbs.py
+python benchmarks/bench_phase2_hardened_unknot.py
+python scripts/fetch_phase3_pdbs.py --expanded
 python benchmarks/bench_phase3_fibrils.py
 python benchmarks/bench_phase3_ri_peptides.py
 python benchmarks/bench_classical_suite.py

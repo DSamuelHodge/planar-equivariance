@@ -6,6 +6,7 @@ from planar_eq.quantum.bio import (
     ProtofilamentSample,
     extend_helical_bundle,
     extract_protofilament_stacks,
+    extract_se3_bundle_features,
     extract_se3_protofilament_features,
     parse_pdb_ca_chains,
 )
