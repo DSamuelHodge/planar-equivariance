@@ -1,0 +1,48 @@
+{
+  "n_train": 64,
+  "n_test": 40,
+  "diagnostics": {
+    "mean_arclength_knot": 6.5814092215000795,
+    "mean_arclength_unknot": 6.59549779311493,
+    "mean_curvature_knot": 0.6429624082670713,
+    "mean_curvature_unknot": 0.656529474510217,
+    "mean_crossings_knot": 5.2875,
+    "mean_crossings_unknot": 5.4125,
+    "mean_abs_writhe_knot": 3.2625,
+    "mean_abs_writhe_unknot": 1.2375
+  },
+  "results": {
+    "Local O(3) (z-scored)": {
+      "mean_acc": 0.4916666666666667,
+      "std_acc": 0.023570226039551605
+    },
+    "Local SE(3) (z-scored)": {
+      "mean_acc": 0.525,
+      "std_acc": 0.02041241452319317
+    },
+    "Multi-q frozen (3x)": {
+      "mean_acc": 1.0,
+      "std_acc": 0.0
+    },
+    "Kauffman q=fixed_1": {
+      "mean_acc": 0.6166666666666667,
+      "std_acc": 0.04249182927993991,
+      "learned_gamma": null
+    },
+    "Kauffman q=fixed_pi3": {
+      "mean_acc": 0.7833333333333333,
+      "std_acc": 0.023570226039551605,
+      "learned_gamma": null
+    },
+    "Kauffman q=unit_circle": {
+      "mean_acc": 1.0,
+      "std_acc": 0.0,
+      "learned_gamma": 0.5492981941020889
+    },
+    "Kauffman q=complex": {
+      "mean_acc": 0.9916666666666667,
+      "std_acc": 0.011785113019775802,
+      "learned_gamma": 0.5331260485392052
+    }
+  }
+}

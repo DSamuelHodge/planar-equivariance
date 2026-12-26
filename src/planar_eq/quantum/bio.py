@@ -300,6 +300,35 @@ def extend_helical_bundle(sample: ProtofilamentSample, num_layers: int = 18) -> 
     return torch.stack(strands, dim=1)
 
 
+def extract_se3_bundle_features(bundle: torch.Tensor) -> torch.Tensor:
+    """Extract 9 SE(3)-invariant + chiral local features directly from a `(3, K, 3)` strand bundle.
+
+    Used for strict apples-to-apples comparisons where both the SE(3) baseline and
+    `KauffmanBraidReadout` observe the exact same extended 3-strand bundle coordinates.
+    """
+    d = bundle[:, 1:, :] - bundle[:, :-1, :]
+    l = d.norm(dim=-1).clamp(min=1e-8)
+    u = d / l.unsqueeze(-1)
+    cos01 = (u[:, :-1, :] * u[:, 1:, :]).sum(dim=-1)
+    tau = (torch.linalg.cross(u[:, :-2, :], u[:, 1:-1, :]) * u[:, 2:, :]).sum(dim=-1)
+    d01 = (bundle[0] - bundle[1]).norm(dim=-1)
+    d12 = (bundle[1] - bundle[2]).norm(dim=-1)
+    d02 = (bundle[0] - bundle[2]).norm(dim=-1)
+    return torch.stack(
+        [
+            l.mean(),
+            l.std(),
+            cos01.mean(),
+            cos01.std(),
+            tau.mean(),
+            tau.std(),
+            d01.mean(),
+            d12.mean(),
+            d02.mean(),
+        ]
+    )
+
+
 def extract_se3_protofilament_features(stack: torch.Tensor) -> torch.Tensor:
     """Extract 10 rotation-invariant + chiral local SE(3) features from a protofilament `(K, N, 3)`."""
     K, N, _ = stack.shape

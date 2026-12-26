@@ -1,436 +1,304 @@
 {
-  "num_pdbs": 19,
-  "num_stacks": 33,
+  "cohort": "expanded_5fam",
+  "num_pdbs": 74,
+  "num_stacks": 136,
+  "num_families": 5,
+  "families": [
+    "alpha_syn",
+    "tau",
+    "abeta",
+    "tdp43",
+    "iapp"
+  ],
   "twist_range_deg": [
-    -3.158802880802246,
+    -4.153189013478688,
     2.0041517386386243
   ],
-  "dataset_summary": [
-    {
-      "pdb_id": "6CU7",
-      "family": "alpha_syn",
-      "polymorph": "rod",
-      "rungs": 5,
-      "residues": 60,
-      "rise_A": 4.826,
-      "twist_deg": -0.949,
-      "handedness": "LH"
-    },
-    {
-      "pdb_id": "6CU7",
-      "family": "alpha_syn",
-      "polymorph": "rod",
-      "rungs": 5,
-      "residues": 60,
-      "rise_A": 4.845,
-      "twist_deg": -0.993,
-      "handedness": "LH"
-    },
-    {
-      "pdb_id": "6CU8",
-      "family": "alpha_syn",
-      "polymorph": "twister",
-      "rungs": 5,
-      "residues": 41,
-      "rise_A": 4.837,
-      "twist_deg": -1.925,
-      "handedness": "LH"
-    },
-    {
-      "pdb_id": "6CU8",
-      "family": "alpha_syn",
-      "polymorph": "twister",
-      "rungs": 5,
-      "residues": 41,
-      "rise_A": 4.82,
-      "twist_deg": -1.874,
-      "handedness": "LH"
-    },
-    {
-      "pdb_id": "6H6B",
-      "family": "alpha_syn",
-      "polymorph": "wild_type",
-      "rungs": 5,
-      "residues": 58,
-      "rise_A": 4.914,
-      "twist_deg": -1.004,
-      "handedness": "LH"
-    },
-    {
-      "pdb_id": "6H6B",
-      "family": "alpha_syn",
-      "polymorph": "wild_type",
-      "rungs": 5,
-      "residues": 58,
-      "rise_A": 4.91,
-      "twist_deg": -1.023,
-      "handedness": "LH"
-    },
-    {
-      "pdb_id": "6RT0",
-      "family": "alpha_syn",
-      "polymorph": "polymorph_2a",
-      "rungs": 5,
-      "residues": 74,
-      "rise_A": 4.863,
-      "twist_deg": -0.795,
-      "handedness": "LH"
-    },
-    {
-      "pdb_id": "6RTB",
-      "family": "alpha_syn",
-      "polymorph": "polymorph_2b",
-      "rungs": 5,
-      "residues": 70,
-      "rise_A": 4.876,
-      "twist_deg": -0.761,
-      "handedness": "LH"
-    },
-    {
-      "pdb_id": "6RTB",
-      "family": "alpha_syn",
-      "polymorph": "polymorph_2b",
-      "rungs": 3,
-      "residues": 70,
-      "rise_A": 4.908,
-      "twist_deg": -0.66,
-      "handedness": "LH"
-    },
-    {
-      "pdb_id": "6XYO",
-      "family": "alpha_syn",
-      "polymorph": "msa_type_1",
-      "rungs": 5,
-      "residues": 81,
-      "rise_A": 4.73,
-      "twist_deg": -1.433,
-      "handedness": "LH"
-    },
-    {
-      "pdb_id": "6XYP",
-      "family": "alpha_syn",
-      "polymorph": "msa_type_2",
-      "rungs": 5,
-      "residues": 81,
-      "rise_A": 4.705,
-      "twist_deg": -1.42,
-      "handedness": "LH"
-    },
-    {
-      "pdb_id": "6A6B",
-      "family": "alpha_syn",
-      "polymorph": "fiber",
-      "rungs": 6,
-      "residues": 63,
-      "rise_A": 4.84,
-      "twist_deg": -0.724,
-      "handedness": "LH"
-    },
-    {
-      "pdb_id": "6A6B",
-      "family": "alpha_syn",
-      "polymorph": "fiber",
-      "rungs": 6,
-      "residues": 63,
-      "rise_A": 4.81,
-      "twist_deg": -0.716,
-      "handedness": "LH"
-    },
-    {
-      "pdb_id": "5O3L",
-      "family": "tau",
-      "polymorph": "ad_phf",
-      "rungs": 5,
-      "residues": 73,
-      "rise_A": 4.753,
-      "twist_deg": -1.199,
-      "handedness": "LH"
-    },
-    {
-      "pdb_id": "5O3L",
-      "family": "tau",
-      "polymorph": "ad_phf",
-      "rungs": 5,
-      "residues": 73,
-      "rise_A": 4.753,
-      "twist_deg": -1.199,
-      "handedness": "LH"
-    },
-    {
-      "pdb_id": "5O3T",
-      "family": "tau",
-      "polymorph": "ad_sf",
-      "rungs": 5,
-      "residues": 73,
-      "rise_A": 4.734,
-      "twist_deg": -1.018,
-      "handedness": "LH"
-    },
-    {
-      "pdb_id": "5O3T",
-      "family": "tau",
-      "polymorph": "ad_sf",
-      "rungs": 5,
-      "residues": 73,
-      "rise_A": 4.735,
-      "twist_deg": -1.011,
-      "handedness": "LH"
-    },
-    {
-      "pdb_id": "6GX5",
-      "family": "tau",
-      "polymorph": "pick_narrow",
-      "rungs": 3,
-      "residues": 94,
-      "rise_A": 4.797,
-      "twist_deg": -0.709,
-      "handedness": "LH"
-    },
-    {
-      "pdb_id": "6NWP",
-      "family": "tau",
-      "polymorph": "cte_type_1",
-      "rungs": 3,
-      "residues": 75,
-      "rise_A": 4.787,
-      "twist_deg": -1.165,
-      "handedness": "LH"
-    },
-    {
-      "pdb_id": "6NWP",
-      "family": "tau",
-      "polymorph": "cte_type_1",
-      "rungs": 3,
-      "residues": 75,
-      "rise_A": 4.794,
-      "twist_deg": -1.185,
-      "handedness": "LH"
-    },
-    {
-      "pdb_id": "6NWQ",
-      "family": "tau",
-      "polymorph": "cte_type_2",
-      "rungs": 3,
-      "residues": 75,
-      "rise_A": 4.977,
-      "twist_deg": -0.992,
-      "handedness": "LH"
-    },
-    {
-      "pdb_id": "6NWQ",
-      "family": "tau",
-      "polymorph": "cte_type_2",
-      "rungs": 3,
-      "residues": 75,
-      "rise_A": 4.976,
-      "twist_deg": -0.988,
-      "handedness": "LH"
-    },
-    {
-      "pdb_id": "6QJH",
-      "family": "tau",
-      "polymorph": "heparin_snake",
-      "rungs": 3,
-      "residues": 59,
-      "rise_A": 4.768,
-      "twist_deg": -1.163,
-      "handedness": "LH"
-    },
-    {
-      "pdb_id": "5OQV",
-      "family": "abeta",
-      "polymorph": "abeta42_ls",
-      "rungs": 5,
-      "residues": 42,
-      "rise_A": 4.701,
-      "twist_deg": -1.418,
-      "handedness": "LH"
-    },
-    {
-      "pdb_id": "5OQV",
-      "family": "abeta",
-      "polymorph": "abeta42_ls",
-      "rungs": 4,
-      "residues": 42,
-      "rise_A": 4.706,
-      "twist_deg": -1.413,
-      "handedness": "LH"
-    },
-    {
-      "pdb_id": "7Q4B",
-      "family": "abeta",
-      "polymorph": "abeta42_type_1",
-      "rungs": 5,
-      "residues": 34,
-      "rise_A": 4.886,
-      "twist_deg": -3.108,
-      "handedness": "LH"
-    },
-    {
-      "pdb_id": "7Q4B",
-      "family": "abeta",
-      "polymorph": "abeta42_type_1",
-      "rungs": 5,
-      "residues": 34,
-      "rise_A": 4.91,
-      "twist_deg": -3.159,
-      "handedness": "LH"
-    },
-    {
-      "pdb_id": "7Q4M",
-      "family": "abeta",
-      "polymorph": "abeta42_type_2",
-      "rungs": 5,
-      "residues": 31,
-      "rise_A": 5.014,
-      "twist_deg": -2.916,
-      "handedness": "LH"
-    },
-    {
-      "pdb_id": "7Q4M",
-      "family": "abeta",
-      "polymorph": "abeta42_type_2",
-      "rungs": 5,
-      "residues": 31,
-      "rise_A": 5.02,
-      "twist_deg": -2.883,
-      "handedness": "LH"
-    },
-    {
-      "pdb_id": "6W0O",
-      "family": "abeta",
-      "polymorph": "abeta40_ad",
-      "rungs": 3,
-      "residues": 31,
-      "rise_A": 4.961,
-      "twist_deg": -0.843,
-      "handedness": "LH"
-    },
-    {
-      "pdb_id": "6W0O",
-      "family": "abeta",
-      "polymorph": "abeta40_ad",
-      "rungs": 3,
-      "residues": 31,
-      "rise_A": 4.915,
-      "twist_deg": -0.81,
-      "handedness": "LH"
-    },
-    {
-      "pdb_id": "6SHS",
-      "family": "abeta",
-      "polymorph": "abeta40_meningeal",
-      "rungs": 6,
-      "residues": 40,
-      "rise_A": 4.834,
-      "twist_deg": 2.004,
-      "handedness": "RH"
-    },
-    {
-      "pdb_id": "6SHS",
-      "family": "abeta",
-      "polymorph": "abeta40_meningeal",
-      "rungs": 6,
-      "residues": 40,
-      "rise_A": 4.84,
-      "twist_deg": 2.001,
-      "handedness": "RH"
-    }
+  "rh_pdbs": [
+    "6SHS",
+    "7PY2",
+    "8CG3",
+    "8CGG",
+    "8CGH",
+    "8EZD"
   ],
+  "num_rh_stacks": 8,
   "task_a1_classification": {
-    "SE(3) only": {
-      "mean_acc": 0.6,
-      "std_acc": 0.29137254363387344,
+    "SE(3) only (raw stack)": {
+      "mean_acc": 0.7801948350335447,
+      "std_acc": 0.0403862392935764,
+      "oof_acc": 0.7794117647058824,
       "fold_accs": [
-        0.7142857142857143,
-        0.42857142857142855,
-        0.14285714285714285,
-        0.7142857142857143,
-        1.0
+        0.8076923076923077,
+        0.7037037037037037,
+        0.8076923076923077,
+        0.7741935483870968,
+        0.8076923076923077
       ]
     },
-    "Hybrid + q=1 (frozen)": {
-      "mean_acc": 0.5714285714285714,
-      "std_acc": 0.28571428571428575,
+    "SE(3) only (ext bundle)": {
+      "mean_acc": 0.8238672916092271,
+      "std_acc": 0.07896532863518986,
+      "oof_acc": 0.8235294117647058,
       "fold_accs": [
-        0.5714285714285714,
-        0.42857142857142855,
-        0.14285714285714285,
-        0.7142857142857143,
-        1.0
+        0.7692307692307693,
+        0.7037037037037037,
+        0.8846153846153846,
+        0.8387096774193549,
+        0.9230769230769231
       ]
     },
-    "Hybrid + q=pi/3 (frozen)": {
-      "mean_acc": 0.6,
-      "std_acc": 0.22857142857142856,
+    "Hybrid(ext) + q=1": {
+      "mean_acc": 0.8156051833471188,
+      "std_acc": 0.06445875821006541,
+      "oof_acc": 0.8161764705882353,
       "fold_accs": [
-        0.42857142857142855,
-        0.42857142857142855,
-        0.42857142857142855,
-        0.7142857142857143,
-        1.0
+        0.8076923076923077,
+        0.7777777777777778,
+        0.9230769230769231,
+        0.8387096774193549,
+        0.7307692307692307
       ]
     },
-    "Hybrid + q=unit_circle": {
-      "mean_acc": 0.7142857142857142,
-      "std_acc": 0.23904572186687872,
+    "Hybrid(ext) + q=pi/3": {
+      "mean_acc": 0.7543516220935576,
+      "std_acc": 0.059742220876432446,
+      "oof_acc": 0.7573529411764706,
       "fold_accs": [
-        0.7142857142857143,
-        0.8571428571428571,
-        0.2857142857142857,
-        0.7142857142857143,
-        1.0
+        0.7692307692307693,
+        0.7407407407407407,
+        0.7692307692307693,
+        0.8387096774193549,
+        0.6538461538461539
+      ]
+    },
+    "Hybrid(ext) + q=unit_circle": {
+      "mean_acc": 0.7571179119566216,
+      "std_acc": 0.04992105484020522,
+      "oof_acc": 0.7573529411764706,
+      "fold_accs": [
+        0.8076923076923077,
+        0.7037037037037037,
+        0.8076923076923077,
+        0.7741935483870968,
+        0.6923076923076923
+      ]
+    },
+    "Hybrid(raw) + q=unit_circle": {
+      "mean_acc": 0.842652329749104,
+      "std_acc": 0.053053043107789785,
+      "oof_acc": 0.8455882352941176,
+      "fold_accs": [
+        0.8076923076923077,
+        0.7777777777777778,
+        0.8461538461538461,
+        0.9354838709677419,
+        0.8461538461538461
       ]
     },
     "Kauffman only (unit_circle)": {
-      "mean_acc": 0.6057142857142856,
-      "std_acc": 0.18900383324047118,
+      "mean_acc": 0.5179211469534051,
+      "std_acc": 0.07142963292952313,
+      "oof_acc": 0.5220588235294118,
       "fold_accs": [
-        0.2857142857142857,
-        0.8571428571428571,
-        0.5714285714285714,
-        0.7142857142857143,
-        0.6
+        0.5,
+        0.4444444444444444,
+        0.46153846153846156,
+        0.6451612903225806,
+        0.5384615384615384
       ]
     }
   },
   "task_a2_twist_regression": {
-    "SE(3) only": {
-      "mean_mae_deg": 0.7017342010779426,
-      "std_mae_deg": 0.46375487988319036,
+    "SE(3) only (raw stack)": {
+      "mean_mae_deg": 0.7868668267936048,
+      "std_mae_deg": 0.1338979651823931,
+      "oof_mae_deg": 0.7793652976528503,
+      "oof_r2": -0.2137308485369782,
+      "fold_maes": [
+        0.8012251947172652,
+        0.9628167699848218,
+        0.806314107228637,
+        0.547635245526841,
+        0.8163428165104587
+      ],
       "learned_gammas": []
     },
-    "Hybrid + q=1 (frozen)": {
-      "mean_mae_deg": 0.5213784343008468,
-      "std_mae_deg": 0.38473810242953493,
+    "SE(3) only (ext bundle)": {
+      "mean_mae_deg": 0.469694155667635,
+      "std_mae_deg": 0.11120346445680565,
+      "oof_mae_deg": 0.46668806272212177,
+      "oof_r2": 0.25591860051028104,
+      "fold_maes": [
+        0.48738481710127124,
+        0.6418876228731549,
+        0.3443961603932583,
+        0.35348973410857226,
+        0.5213124438619183
+      ],
       "learned_gammas": []
     },
-    "Hybrid + q=pi/3 (frozen)": {
-      "mean_mae_deg": 0.45939529530998335,
-      "std_mae_deg": 0.42389736474500067,
+    "Hybrid(ext) + q=1": {
+      "mean_mae_deg": 0.3435200302722167,
+      "std_mae_deg": 0.16631508886089902,
+      "oof_mae_deg": 0.3444080806469935,
+      "oof_r2": 0.4910473339654845,
+      "fold_maes": [
+        0.467829338482448,
+        0.5907081074485756,
+        0.19467434821662769,
+        0.3182373850308734,
+        0.14615097218255893
+      ],
       "learned_gammas": []
     },
-    "Hybrid + q=unit_circle": {
-      "mean_mae_deg": 0.4896945869123921,
-      "std_mae_deg": 0.3851359255325912,
+    "Hybrid(ext) + q=pi/3": {
+      "mean_mae_deg": 0.341608571616664,
+      "std_mae_deg": 0.13433868843000002,
+      "oof_mae_deg": 0.33869186198161544,
+      "oof_r2": 0.5460925187027177,
+      "fold_maes": [
+        0.3958481522798752,
+        0.56097025826712,
+        0.18677541378000584,
+        0.2184017322132518,
+        0.3460473015430674
+      ],
+      "learned_gammas": []
+    },
+    "Hybrid(ext) + q=unit_circle": {
+      "mean_mae_deg": 0.12967986082797736,
+      "std_mae_deg": 0.037687079635325034,
+      "oof_mae_deg": 0.12804538626576736,
+      "oof_r2": 0.9538653923842632,
+      "fold_maes": [
+        0.1686087203184233,
+        0.09362398401145962,
+        0.11289589233282107,
+        0.09243332809916925,
+        0.18083737937801356
+      ],
       "learned_gammas": [
-        0.5424862440550197,
-        0.758516627500895,
-        0.48674636361191964,
-        0.7165917301414967,
-        0.5191896879530242
+        0.44318745426599354,
+        0.47056975359668446,
+        0.45024708569433486,
+        0.41883960102967915,
+        0.4416014124369898
+      ]
+    },
+    "Hybrid(raw) + q=unit_circle": {
+      "mean_mae_deg": 0.19439295272374288,
+      "std_mae_deg": 0.06691260874914565,
+      "oof_mae_deg": 0.19156039586959808,
+      "oof_r2": 0.8745868773542861,
+      "fold_maes": [
+        0.18692651215405995,
+        0.2683947280104598,
+        0.27068192825524023,
+        0.10254705123366008,
+        0.14341454396529438
+      ],
+      "learned_gammas": [
+        0.371862763037634,
+        0.45116130154219364,
+        0.40235138886031174,
+        0.4204435556978706,
+        0.4545068795763496
       ]
     },
     "Kauffman only (unit_circle)": {
-      "mean_mae_deg": 0.365128824140318,
-      "std_mae_deg": 0.4979586438804193,
+      "mean_mae_deg": 0.12337461765292161,
+      "std_mae_deg": 0.02289041230866345,
+      "oof_mae_deg": 0.12351723638897939,
+      "oof_r2": 0.9417394700945809,
+      "fold_maes": [
+        0.10583896532398643,
+        0.16668707079457856,
+        0.10305076181625933,
+        0.11859135664536202,
+        0.12270493368442169
+      ],
       "learned_gammas": [
-        0.5410571034421419,
-        0.49658134318680014,
-        0.5580763819378542,
-        0.3682483256457182,
-        0.37176965451944155
+        0.18309760795137517,
+        0.42744271431551784,
+        0.34353139920000925,
+        0.2708111789331553,
+        0.515518545446397
       ]
+    }
+  },
+  "paired_significance": {
+    "a1_hybrid_raw_vs_se3_raw": {
+      "mean_diff_stack": 0.0661764705882353,
+      "mean_diff_pdb": 0.07207207207207207,
+      "n_pdbs": 74,
+      "ci95_pdb_boot": [
+        -0.022727272727272728,
+        0.16030534351145037
+      ],
+      "paired_t": 1.5809484983199094,
+      "p_t_two_sided": 0.11821325319411224,
+      "p_wilcoxon": 0.14877861708772747
+    },
+    "a1_hybrid_ext_vs_se3_ext": {
+      "mean_diff_stack": -0.0661764705882353,
+      "mean_diff_pdb": -0.04054054054054054,
+      "n_pdbs": 74,
+      "ci95_pdb_boot": [
+        -0.15555555555555556,
+        0.021897810218978103
+      ],
+      "paired_t": -0.948034181793843,
+      "p_t_two_sided": 0.3462399284743469,
+      "p_wilcoxon": 0.50674552815267
+    },
+    "a2_mae_kauffman_minus_se3_raw": {
+      "mean_diff_stack": -0.6558480612638709,
+      "mean_diff_pdb": -0.622858200940884,
+      "n_pdbs": 74,
+      "ci95_pdb_boot": [
+        -0.8460715146854983,
+        -0.483215162054121
+      ],
+      "paired_t": -7.014807040174674,
+      "p_t_two_sided": 9.77960823433932e-10,
+      "p_wilcoxon": 2.258498240524906e-11
+    },
+    "a2_mae_kauffman_minus_se3_ext": {
+      "mean_diff_stack": -0.34317082633314244,
+      "mean_diff_pdb": -0.3668306610911446,
+      "n_pdbs": 74,
+      "ci95_pdb_boot": [
+        -0.5215326035989589,
+        -0.19981638767821458
+      ],
+      "paired_t": -4.657238453052675,
+      "p_t_two_sided": 1.4037953415479976e-05,
+      "p_wilcoxon": 2.6620989541247536e-08
+    },
+    "a2_mae_hybrid_ext_minus_se3_ext": {
+      "mean_diff_stack": -0.33864267645635443,
+      "mean_diff_pdb": -0.3655839598209222,
+      "n_pdbs": 74,
+      "ci95_pdb_boot": [
+        -0.5158013724645104,
+        -0.19869210185232455
+      ],
+      "paired_t": -4.645163226347788,
+      "p_t_two_sided": 1.4686046763467964e-05,
+      "p_wilcoxon": 1.519993321634478e-08
+    },
+    "a2_mae_kauffman_minus_hybrid_q1": {
+      "mean_diff_stack": -0.22089084425801414,
+      "mean_diff_pdb": -0.2438607022487095,
+      "n_pdbs": 74,
+      "ci95_pdb_boot": [
+        -0.36557380810534135,
+        -0.10878869614170529
+      ],
+      "paired_t": -3.6020112145514283,
+      "p_t_two_sided": 0.0005729858352923056,
+      "p_wilcoxon": 2.8853847441390833e-06
     }
   }
 }
