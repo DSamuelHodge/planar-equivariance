@@ -295,6 +295,28 @@ A dense equivariance solver forming a weight-space constraint/projector matrix o
 
 ---
 
+## 11. Phase 2 — Synthetic 3D Chiral Knot, Twisted Bundle & Ablation Gate (CPU)
+
+`python benchmarks/bench_phase2_chiral_knots.py` (`M = 16` Fibonacci-sphere right-handed projections, 3 seeds, zero explicit writhe feature so `q = 1` vs. `q != 1` isolates the pure quantum-braid chirality signal)
+
+- **Exact mirror-symmetry check:** `|V_{3_1}(q) - V_{3_1*}(q^-1)| = 7.20e-16` (and per-direction `writhe(-r, d) == -writhe(r, d)` exact).
+
+| Model | Task (a) Trefoil $3_1$ vs $\overline{3_1}$ | Task (b) 3-Strand Twist $R^2$ | Task (c) Knot vs Twisted Unknot |
+| :--- | :---: | :---: | :---: |
+| **`KauffmanBraidReadout` (`q=unit_circle`, learnable)** | **`100.0% ± 0.0%`** | **`0.986 ± 0.006`** | `100.0% ± 0.0%` |
+| **`KauffmanBraidReadout` (`q=complex`, learnable)** | **`100.0% ± 0.0%`** | **`0.986 ± 0.002`** | `100.0% ± 0.0%` |
+| `KauffmanBraidReadout` (`q=fixed_pi3`, frozen $e^{i\pi/3}$) | `100.0% ± 0.0%` | `0.042 ± 0.039` | `100.0% ± 0.0%` |
+| `KauffmanBraidReadout` (`q=fixed_1`, frozen $q=1$) | `56.2% ± 0.0%` | `-0.039 ± 0.024` | `100.0% ± 0.0%` |
+| Local $O(3)$ GNN | `32.3% ± 1.5%` | `-0.086 ± 0.153` | `100.0% ± 0.0%` |
+| Local $SE(3)$ GNN | `52.1% ± 1.5%` | `-0.266 ± 0.009` | `100.0% ± 0.0%` |
+
+**Go/No-Go Signal — PASS (proceed to Phase 3):**
+- **Task (a):** Every chiral $q \neq 1$ model hits `100%`, while $q = 1$ (`56.2%`), local $O(3)$ (`32.3%`), and local $SE(3)$ (`52.1%`) collapse near chance.
+- **Task (b):** Learnable $q$ achieves **`R² = 0.986`** vs. frozen root-of-unity $q = e^{i\pi/3}$ (`0.042`, where periodicity wraps around across twist $[-2.5\pi, +2.5\pi]$), frozen $q=1$ (`-0.039`), and local $O(3)/SE(3)$ GNNs (`-0.086 / -0.266`). Gradient descent moved `gamma` from `0.6000` down to **`0.3833`** (away from low-order roots of unity $\pi/3 \approx 1.0472$, $\pi/5 \approx 0.6283$, train MSE `0.0063`) so the Kauffman–Jones phase unwinds injectively across the full twist range.
+- **Task (c) honest caveat:** All models saturated at `100%` because the synthetic trefoil and twisted unknot also differed in average crossing count and local curvature; harden with equal-arclength/equal-curvature Reidemeister-equivalent unknots before drawing knot-vs-unknot claims.
+
+---
+
 ## Reproducing
 
 ```bash
@@ -305,6 +327,7 @@ python benchmarks/bench_continuum.py
 python benchmarks/bench_tbnn_baselines.py
 python benchmarks/bench_q_discovery.py
 python benchmarks/bench_phase1_nonhermitian.py
+python benchmarks/bench_phase2_chiral_knots.py
 python benchmarks/bench_classical_suite.py
 python benchmarks/bench_molecular_tensors.py
 python benchmarks/bench_real_data.py

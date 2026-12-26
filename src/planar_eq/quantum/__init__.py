@@ -18,6 +18,17 @@ from planar_eq.quantum.primitives import (
     build_uq_sl2_primitives,
     quantum_planar_mult,
 )
+from planar_eq.quantum.topology import (
+    KauffmanBraidReadout,
+    ProjectedBraid,
+    encode_bundle_pool_braids,
+    encode_curve_pool_braids,
+    fibonacci_sphere,
+    kauffman_quantum_trace,
+    project_bundle_to_braid,
+    project_curve_to_braid,
+    right_handed_frame,
+)
 from planar_eq.quantum.xxz import (
     MPSQuantumPlanarVQE,
     QuantumPlanarXXZ,
@@ -38,7 +49,9 @@ __all__ = [
     "CATALAN_2_TO_2",
     "CATALAN_4_TO_2",
     "BraidedFactorization",
+    "KauffmanBraidReadout",
     "MPSQuantumPlanarVQE",
+    "ProjectedBraid",
     "QuantumPlanarDiagram",
     "QuantumPlanarLinear",
     "QuantumPlanarNet",
@@ -56,6 +69,13 @@ __all__ = [
     "compute_eigenvalue_residual",
     "compute_energy_and_variance",
     "compute_mps_eigenvalue_residual",
+    "encode_bundle_pool_braids",
+    "encode_curve_pool_braids",
+    "fibonacci_sphere",
+    "kauffman_quantum_trace",
+    "project_bundle_to_braid",
+    "project_curve_to_braid",
     "quantum_planar_mult",
+    "right_handed_frame",
     "safe_svd",
 ]
