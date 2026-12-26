@@ -325,18 +325,47 @@ def _sequential_envs(cores: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor, t
     return L_env, log_L, R_env, log_R, norm_sq, log_Z
 
 
+def _parallel_scan_both(mats: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Fused Left + Right Kogge-Stone parallel matrix scan in ONE `O(log2 M)` batched `bmm` loop.
+
+    Halves CUDA kernel launches compared to separate left/right scans by batching
+    `[T, T.flip(0).transpose(-2, -1)]` into `(2, M, D, D)`.
+    """
+    M, D, _ = mats.shape
+    pair = torch.stack([mats, mats.flip(0).transpose(-2, -1)], dim=0)  # (2, M, D, D)
+    s0 = pair.abs().amax(dim=(-2, -1)).clamp(min=1e-12)  # (2, M)
+    P = pair / s0[:, :, None, None]
+    log_s = torch.log(s0)  # (2, M)
+
+    stride = 1
+    while stride < M:
+        cnt = M - stride
+        prod = torch.bmm(
+            P[:, :-stride].reshape(2 * cnt, D, D),
+            P[:, stride:].reshape(2 * cnt, D, D),
+        ).reshape(2, cnt, D, D)
+        sc = prod.abs().amax(dim=(-2, -1)).clamp(min=1e-12)  # (2, cnt)
+        P = torch.cat([P[:, :stride], prod / sc[:, :, None, None]], dim=1)
+        log_s = torch.cat([log_s[:, :stride], log_s[:, :-stride] + log_s[:, stride:] + torch.log(sc)], dim=1)
+        stride <<= 1
+
+    P_left, log_left = P[0], log_s[0]
+    Q_right = P[1].flip(0).transpose(-2, -1)
+    log_right = log_s[1].flip(0)
+    return P_left, log_left, Q_right, log_right
+
+
 def _hybrid_blocked_envs(
     cores: torch.Tensor,
-    block_size: int = 8,
+    block_size: int = 4,
 ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
-    """Hybrid blocked parallel environment scan with O(chi^5) chunk build & O(L*chi^3) in-chunk sweep.
+    """GPU-optimized hybrid blocked parallel environment scan with fused L+R scans.
 
-    Partitions the chain into `M = ceil(L / B)` chunks of size `B`:
-      1. Builds all `M` chunk transfer matrices in parallel via O(chi^5) single-site contractions.
-      2. Runs parallel prefix/suffix scan over only `M = L / B` chunk matrices (instead of `L`).
-      3. Sweeps exact left/right environments inside all `M` chunks in parallel in O(B * chi^3) steps.
-
-    Delivers 6x-19x fewer FLOPs than full Kogge-Stone while staying GPU/TPU-vectorized.
+    Partitions the chain into `M = ceil(L / B)` chunks (default `B=4` power-of-2):
+      1. Builds all `M` chunk transfer matrices in parallel via binary-tree batched `bmm`
+         (`log2(B) = 2` GPU kernels total for `B=4`, or `O(chi^5)` contraction for `chi > 8`).
+      2. Runs ONE fused Left+Right parallel scan over only `M = L / B` chunk matrices.
+      3. Sweeps exact left & right environments inside all `M` chunks in parallel (`B` steps).
     """
     L, chi, _, _ = cores.shape
     device, dtype = cores.device, cores.dtype
@@ -356,27 +385,45 @@ def _hybrid_blocked_envs(
     C_blk = C_pad.reshape(M, B, chi, 2, chi)  # (M, B, chi, 2, chi)
     D = chi * chi
 
-    # 1. Parallel O(chi^5) chunk transfer-matrix build across all M chunks
-    T_blk = torch.eye(D, device=device, dtype=dtype).reshape(1, chi, chi, chi, chi).expand(M, -1, -1, -1, -1).clone()
-    log_T = torch.zeros((M,), device=device, dtype=real_dtype)
-    for t in range(B):
-        A = C_blk[:, t]  # (M, chi, 2, chi)
-        tmp = torch.einsum("mabce,mcdp->mabepd", T_blk, A)
-        T_blk = torch.einsum("mabepd,medq->mabpq", tmp, A.conj())
-        sc = T_blk.abs().amax(dim=(1, 2, 3, 4)).clamp(min=1e-12)
-        T_blk = T_blk / sc[:, None, None, None, None]
-        log_T = log_T + torch.log(sc)
+    # 1. Parallel chunk transfer-matrix build across all M chunks
+    is_pow2 = (B & (B - 1)) == 0
+    if is_pow2 and chi <= 8:
+        # Binary-tree batched bmm reduction: only log2(B) GPU kernels (2 kernels for B=4!)
+        T_all = torch.einsum("mtadc,mtbde->mtabce", C_blk, C_blk.conj()).reshape(M, B, D, D)
+        s0 = T_all.abs().amax(dim=(-2, -1)).clamp(min=1e-12)
+        T_cur = T_all / s0[:, :, None, None]
+        log_cur = torch.log(s0)  # (M, B)
+        width = B
+        while width > 1:
+            half = width // 2
+            left_t = T_cur[:, 0::2].reshape(M * half, D, D)
+            right_t = T_cur[:, 1::2].reshape(M * half, D, D)
+            prod = torch.bmm(left_t, right_t).reshape(M, half, D, D)
+            sc = prod.abs().amax(dim=(-2, -1)).clamp(min=1e-12)
+            T_cur = prod / sc[:, :, None, None]
+            log_cur = log_cur[:, 0::2] + log_cur[:, 1::2] + torch.log(sc)
+            width = half
+        T_flat = T_cur.squeeze(1)  # (M, D, D)
+        log_T = log_cur.squeeze(1)  # (M,)
+    else:
+        # O(chi^5) single-site contraction for larger chi or non-power-of-2 B
+        T_blk = torch.eye(D, device=device, dtype=dtype).reshape(1, chi, chi, chi, chi).expand(M, -1, -1, -1, -1).clone()
+        log_T = torch.zeros((M,), device=device, dtype=real_dtype)
+        for t in range(B):
+            A = C_blk[:, t]
+            tmp = torch.einsum("mabce,mcdp->mabepd", T_blk, A)
+            T_blk = torch.einsum("mabepd,medq->mabpq", tmp, A.conj())
+            sc = T_blk.abs().amax(dim=(1, 2, 3, 4)).clamp(min=1e-12)
+            T_blk = T_blk / sc[:, None, None, None, None]
+            log_T = log_T + torch.log(sc)
+        T_flat = T_blk.reshape(M, D, D)
 
-    T_flat = T_blk.reshape(M, D, D)
-
-    # 2. Parallel prefix & suffix scan over ONLY M chunk matrices
-    P_blk, log_P_rel = _parallel_scan_left(T_flat)
-    Q_blk, log_Q_rel = _parallel_scan_right(T_flat)
-    # Incorporate chunk build log-scales via prefix/suffix cumsum of log_T
+    # 2. ONE fused Left + Right parallel scan over ONLY M chunk matrices
+    P_blk, log_P_rel, Q_blk, log_Q_rel = _parallel_scan_both(T_flat)
     log_P_blk = log_P_rel + torch.cumsum(log_T, dim=0)
     log_Q_blk = log_Q_rel + torch.flip(torch.cumsum(torch.flip(log_T, dims=[0]), dim=0), dims=[0])
 
-    # 3. Parallel O(L * chi^3) in-chunk left & right environment sweeps across all M chunks
+    # 3. Parallel O(L * chi^3) in-chunk left & right sweeps across all M chunks (only B steps)
     e0 = torch.zeros((1, chi, chi), device=device, dtype=dtype)
     e0[0, 0, 0] = 1.0
     zero_log = torch.zeros((1,), device=device, dtype=real_dtype)
@@ -384,47 +431,41 @@ def _hybrid_blocked_envs(
     if M > 1:
         cur_L = torch.cat([e0, P_blk[:-1, 0, :].reshape(M - 1, chi, chi)], dim=0)
         cur_log_L = torch.cat([zero_log, log_P_blk[:-1]], dim=0)
+        cur_R = torch.cat([Q_blk[1:, :, 0].reshape(M - 1, chi, chi), e0], dim=0)
+        cur_log_R = torch.cat([log_Q_blk[1:], zero_log], dim=0)
     else:
-        cur_L = e0
-        cur_log_L = zero_log
+        cur_L, cur_log_L = e0, zero_log
+        cur_R, cur_log_R = e0, zero_log
 
-    L_steps = [cur_L]
-    log_L_steps = [cur_log_L]
+    L_steps: List[torch.Tensor] = [cur_L] * (B + 1)
+    log_L_steps: List[torch.Tensor] = [cur_log_L] * (B + 1)
+    R_steps: List[torch.Tensor] = [cur_R] * (B + 1)
+    log_R_steps: List[torch.Tensor] = [cur_log_R] * (B + 1)
+
     for t in range(B):
-        A = C_blk[:, t]
-        nxt = torch.einsum("mab,madc,mbde->mce", cur_L, A, A.conj())
-        sc = nxt.abs().amax(dim=(-2, -1)).clamp(min=1e-12)
-        cur_L = nxt / sc[:, None, None]
-        cur_log_L = cur_log_L + torch.log(sc)
-        L_steps.append(cur_L)
-        log_L_steps.append(cur_log_L)
+        # Forward L step at t
+        A_l = C_blk[:, t]
+        nxt_L = torch.einsum("mab,madc,mbde->mce", cur_L, A_l, A_l.conj())
+        sc_L = nxt_L.abs().amax(dim=(-2, -1)).clamp(min=1e-12)
+        cur_L = nxt_L / sc_L[:, None, None]
+        cur_log_L = cur_log_L + torch.log(sc_L)
+        L_steps[t + 1] = cur_L
+        log_L_steps[t + 1] = cur_log_L
 
-    # L_steps has B+1 entries of shape (M, chi, chi): sites m*B + t for t=0..B-1 are L_steps[0..B-1]
-    # and the final right-end boundary at site L_pad is L_steps[B][M-1]
+        # Backward R step at B - 1 - t
+        tr = B - 1 - t
+        A_r = C_blk[:, tr]
+        nxt_R = torch.einsum("madc,mbde,mce->mab", A_r, A_r.conj(), cur_R)
+        sc_R = nxt_R.abs().amax(dim=(-2, -1)).clamp(min=1e-12)
+        cur_R = nxt_R / sc_R[:, None, None]
+        cur_log_R = cur_log_R + torch.log(sc_R)
+        R_steps[tr] = cur_R
+        log_R_steps[tr] = cur_log_R
+
     L_sites = torch.stack(L_steps[:-1], dim=1).reshape(L_pad, chi, chi)
     log_L_sites = torch.stack(log_L_steps[:-1], dim=1).reshape(L_pad)
     L_env = torch.cat([L_sites, L_steps[-1][-1:]], dim=0)[: L + 1]
     log_L = torch.cat([log_L_sites, log_L_steps[-1][-1:]], dim=0)[: L + 1]
-
-    if M > 1:
-        cur_R = torch.cat([Q_blk[1:, :, 0].reshape(M - 1, chi, chi), e0], dim=0)
-        cur_log_R = torch.cat([log_Q_blk[1:], zero_log], dim=0)
-    else:
-        cur_R = e0
-        cur_log_R = zero_log
-
-    R_steps: List[torch.Tensor] = [cur_R] * (B + 1)
-    log_R_steps: List[torch.Tensor] = [cur_log_R] * (B + 1)
-    R_steps[B] = cur_R
-    log_R_steps[B] = cur_log_R
-    for t in range(B - 1, -1, -1):
-        A = C_blk[:, t]
-        nxt = torch.einsum("madc,mbde,mce->mab", A, A.conj(), cur_R)
-        sc = nxt.abs().amax(dim=(-2, -1)).clamp(min=1e-12)
-        cur_R = nxt / sc[:, None, None]
-        cur_log_R = cur_log_R + torch.log(sc)
-        R_steps[t] = cur_R
-        log_R_steps[t] = cur_log_R
 
     R_sites = torch.stack(R_steps[:-1], dim=1).reshape(L_pad, chi, chi)
     log_R_sites = torch.stack(log_R_steps[:-1], dim=1).reshape(L_pad)
@@ -441,7 +482,7 @@ def compute_energy_and_variance(
     h_bond: torch.Tensor,
     exact_variance_max_L: int = 12,
     env_mode: str = "auto",
-    block_size: int = 8,
+    block_size: int = 4,
 ) -> Tuple[torch.Tensor, torch.Tensor]:
     """Compute `<psi|H|psi>/<psi|psi>` and energy variance for an open-boundary MPS.
 
@@ -478,8 +519,7 @@ def compute_energy_and_variance(
         # Build all L transfer matrices in ONE vectorized einsum: (L, chi^2, chi^2)
         D = chi * chi
         T = torch.einsum("sadc,sbde->sabce", C, C.conj()).reshape(L, D, D)
-        P, log_P = _parallel_scan_left(T)
-        Q, log_Q = _parallel_scan_right(T)
+        P, log_P, Q, log_Q = _parallel_scan_both(T)
 
         e0 = torch.zeros((1, chi, chi), device=device, dtype=dtype)
         e0[0, 0, 0] = 1.0

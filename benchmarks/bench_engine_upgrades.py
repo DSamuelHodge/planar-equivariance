@@ -76,13 +76,13 @@ def bench_mps_scan(device: torch.device) -> None:
         for mode in ("kogge_stone", "hybrid", "sequential"):
             c_req = cores.clone().requires_grad_(True)
             for _ in range(2):
-                e, _ = compute_energy_and_variance(c_req, h_bond, exact_variance_max_L=0, env_mode=mode, block_size=8)
+                e, _ = compute_energy_and_variance(c_req, h_bond, exact_variance_max_L=0, env_mode=mode, block_size=4)
                 e.backward()
                 c_req.grad = None
             sync(device)
             t0 = time.perf_counter()
             for _ in range(5):
-                e, _ = compute_energy_and_variance(c_req, h_bond, exact_variance_max_L=0, env_mode=mode, block_size=8)
+                e, _ = compute_energy_and_variance(c_req, h_bond, exact_variance_max_L=0, env_mode=mode, block_size=4)
                 e.backward()
                 c_req.grad = None
                 sync(device)
