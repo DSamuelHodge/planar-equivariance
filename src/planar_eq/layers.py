@@ -56,6 +56,7 @@ class MatrixFreePlanarLinear(nn.Module):
         bias: bool = False,
         in_symmetrizer: Optional[Callable[[torch.Tensor], torch.Tensor]] = None,
         out_symmetrizer: Optional[Callable[[torch.Tensor], torch.Tensor]] = None,
+        use_bottleneck_cse: bool = True,
     ) -> None:
         super().__init__()
         self.in_order = in_order
@@ -66,6 +67,7 @@ class MatrixFreePlanarLinear(nn.Module):
         self.group = normalize_group(group)
         self.in_symmetrizer = in_symmetrizer
         self.out_symmetrizer = out_symmetrizer
+        self.use_bottleneck_cse = use_bottleneck_cse
 
         basis: Sequence[Factorization] = generate_basis(
             in_order=in_order,
@@ -84,6 +86,7 @@ class MatrixFreePlanarLinear(nn.Module):
                 out_symmetrizer=out_symmetrizer,
             )
         self.basis = tuple(basis)
+        self._cse_groups, self._out_expand_meta, self._fallback_indices = self._build_cse_plan(self.basis)
 
         if self.group in ("on", "son"):
             self.register_buffer("eye", torch.eye(dim_n))
@@ -122,6 +125,186 @@ class MatrixFreePlanarLinear(nn.Module):
     def num_basis(self) -> int:
         return len(self.basis)
 
+    def _build_cse_plan(self, basis: tuple[Factorization, ...]):
+        """Group classical diagrams by canonical input contraction AND output cup expansion (double CSE).
+
+        1. Input CSE: computes each unique input contraction `x -> h_c: (B, C_in, n^{r_d})` ONCE,
+           then executes ONE fused BLAS matmul at bottleneck spatial size `n^{r_d}`.
+        2. Output CSE: for `num_top_pairs > 0`, accumulates all contributions sharing the same
+           output cup-position layout BEFORE expanding cups (e.g., on `O(3)` `4->4`, 58 `r=2`
+           diagrams expand only 6 times instead of 58, and 9 `r=0` diagrams expand only 3 times).
+        """
+        if not self.use_bottleneck_cse or self.group not in ("on", "son", "spn") or len(basis) == 0:
+            return [], [], list(range(len(basis)))
+
+        groups: dict = {}
+        fallback: list[int] = []
+        k = self.in_order
+
+        for idx, fac in enumerate(basis):
+            p = fac.planar
+            if p.free_bottom_count > 0 or p.free_top_count > 0:
+                fallback.append(idx)
+                continue
+
+            c_d = p.num_bottom_pairs
+            r_d = k - 2 * c_d
+            sigma_in = fac.sigma_in if fac.sigma_in else tuple(range(k))
+            raw_through = sigma_in[:r_d]
+            canon_through = tuple(sorted(raw_through))
+            pairs = tuple(
+                (sigma_in[r_d + 2 * m], sigma_in[r_d + 2 * m + 1]) for m in range(c_d)
+            )
+            if self.group == "spn":
+                key = (r_d, canon_through, pairs)
+            else:
+                canon_pairs = tuple(sorted((min(a, b), max(a, b)) for a, b in pairs))
+                key = (r_d, canon_through, canon_pairs)
+
+            n_top = 2 * p.num_top_pairs
+            # Canonical planar output layout: [top_pairs (2*num_top) | raw_through (r_d)]
+            # Find where each top_pair and each through-axis lands in the final output tensor.
+            sigma_out = fac.sigma_out if fac.sigma_out else tuple(range(self.out_order))
+            # sigma_out[out_pos] = planar_pos
+            # For output CSE: group by the exact final positions of the cup axes (`out_cup_pos`)
+            # and apply the small `r_d`-dim through-permutation BEFORE expanding cups!
+            out_cup_pairs = []
+            for m_top in range(p.num_top_pairs):
+                pos_a = sigma_out.index(2 * m_top)
+                pos_b = sigma_out.index(2 * m_top + 1)
+                if self.group == "spn":
+                    out_cup_pairs.append((pos_a, pos_b))
+                else:
+                    out_cup_pairs.append((min(pos_a, pos_b), max(pos_a, pos_b)))
+            out_cup_key = (p.num_top_pairs, tuple(sorted(out_cup_pairs)) if self.group != "spn" else tuple(out_cup_pairs))
+
+            # Surviving through axes appear in `out` at ascending positions `out_through_pos`:
+            cup_pos_set = {pos for pair in out_cup_pairs for pos in pair}
+            out_through_pos = [pos for pos in range(self.out_order) if pos not in cup_pos_set]
+            # At output position `pos in out_through_pos`, we need planar_pos = sigma_out[pos],
+            # which is through-index `t = planar_pos - n_top`, which came from `canon_through.index(raw_through[t])`!
+            pre_perm = tuple(
+                canon_through.index(raw_through[sigma_out[pos] - n_top]) + 2
+                for pos in out_through_pos
+            )
+            pre_is_id = pre_perm == tuple(range(2, 2 + r_d))
+
+            # Build the shared post-cup-expansion permutation for `out_cup_key`:
+            # After cup expansion onto `(B, C_out, *out_through_pos_axes)`, layout is:
+            #   [out_through_pos (r_d) | flat(out_cup_pairs) (2*num_top)]
+            expanded_positions = list(out_through_pos)
+            for pos_a, pos_b in out_cup_key[1]:
+                expanded_positions.extend([pos_a, pos_b])
+            post_perm = tuple(expanded_positions.index(pos) + 2 for pos in range(self.out_order))
+            post_is_id = post_perm == tuple(range(2, 2 + self.out_order))
+
+            entry = (idx, out_cup_key, pre_perm, pre_is_id, post_perm, post_is_id, float(p.sign))
+            groups.setdefault(key, []).append(entry)
+
+        plan = []
+        out_expand_meta: dict = {}
+        for (r_d, canon_through, canon_pairs), entries in groups.items():
+            in_perm_spatial = list(canon_through)
+            for a, b in canon_pairs:
+                in_perm_spatial.extend([a, b])
+            in_perm = tuple(i + 2 for i in in_perm_spatial)
+            in_is_id = in_perm == tuple(range(2, 2 + k))
+            weight_indices = [e[0] for e in entries]
+            for e in entries:
+                out_cup_key = e[1]
+                if out_cup_key not in out_expand_meta:
+                    out_expand_meta[out_cup_key] = (e[4], e[5])  # (post_perm, post_is_id)
+            plan.append((r_d, len(canon_pairs), in_perm, in_is_id, weight_indices, entries))
+        return plan, out_expand_meta, fallback
+
+    def _forward_bottleneck_cse(self, x: torch.Tensor) -> torch.Tensor:
+        B = x.shape[0]
+        out_shape = (B, self.out_channels) + (self.dim_n,) * self.out_order
+        out: Optional[torch.Tensor] = None
+
+        form = None
+        if self.group == "spn":
+            form = self.symp_j if self.symp_j is not None else symplectic_form(
+                self.dim_n, device=x.device, dtype=x.dtype
+            )
+            form = form.to(device=x.device, dtype=x.dtype)
+        elif self.group in ("on", "son"):
+            form = self.eye if self.eye is not None else torch.eye(
+                self.dim_n, device=x.device, dtype=x.dtype
+            )
+            form = form.to(device=x.device, dtype=x.dtype)
+
+        # Accumulate contributions by output cup-expansion key BEFORE expanding cups!
+        out_buckets: dict = {}
+
+        for r_d, c_d, in_perm, in_is_id, weight_indices, entries in self._cse_groups:
+            # 1. Shared input contraction (computed ONCE per unique contraction key)
+            h = x if in_is_id else x.permute(0, 1, *in_perm)
+            if c_d > 0:
+                if self.group == "spn":
+                    for _ in range(c_d):
+                        h = torch.einsum("...ij,ij->...", h, form)
+                else:
+                    for _ in range(c_d):
+                        h = h.diagonal(dim1=-2, dim2=-1).sum(dim=-1)
+
+            # 2. ONE fused BLAS GEMM at bottleneck spatial size n^{r_d}
+            W_g = self.weight[weight_indices]  # (G, C_out, C_in)
+            G = len(weight_indices)
+            spatial_shape = h.shape[2:]
+            n_sp = 1
+            for s in spatial_shape:
+                n_sp *= s
+            h_flat = h.reshape(B, self.in_channels, n_sp)
+            W_flat = W_g.reshape(G * self.out_channels, self.in_channels)
+            y_all = torch.matmul(W_flat, h_flat).reshape(
+                B, G, self.out_channels, *spatial_shape
+            )
+
+            # 3. Accumulate in small bottleneck space n^{r_d} by output cup-expansion key
+            for m, (_, out_cup_key, pre_perm, pre_is_id, _, _, sign) in enumerate(entries):
+                ym = y_all[:, m]  # (B, C_out, *spatial_r)
+                if not pre_is_id:
+                    ym = ym.permute(0, 1, *pre_perm)
+                if sign != 1.0:
+                    ym = ym * sign
+                if out_cup_key in out_buckets:
+                    out_buckets[out_cup_key] = out_buckets[out_cup_key] + ym
+                else:
+                    out_buckets[out_cup_key] = ym
+
+        # 4. Expand each unique output cup-layout ONCE and sum into `out`
+        for out_cup_key, bucket in out_buckets.items():
+            num_top = out_cup_key[0]
+            post_perm, post_is_id = self._out_expand_meta[out_cup_key]
+            ym = bucket
+            for _ in range(num_top):
+                ym = ym.unsqueeze(-1).unsqueeze(-1) * form
+            if not post_is_id:
+                ym = ym.permute(0, 1, *post_perm)
+            out = ym if out is None else (out + ym)
+
+        if out is None:
+            out = x.new_zeros(out_shape)
+
+        if self._fallback_indices:
+            diag_outs = torch.stack(
+                [
+                    apply_factorization(
+                        self.basis[i],
+                        x,
+                        dim_n=self.dim_n,
+                        group=self.group,
+                        eye=self.eye,
+                        symp_j=self.symp_j,
+                    )
+                    for i in self._fallback_indices
+                ],
+                dim=0,
+            )
+            out = out + torch.einsum("doi,dbi...->bo...", self.weight[self._fallback_indices], diag_outs)
+        return out
+
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         if x.ndim != 2 + self.in_order:
             raise ValueError(
@@ -133,6 +316,8 @@ class MatrixFreePlanarLinear(nn.Module):
         if len(self.basis) == 0:
             out_shape = (x.shape[0], self.out_channels) + (self.dim_n,) * self.out_order
             out = x.new_zeros(out_shape)
+        elif self._cse_groups:
+            out = self._forward_bottleneck_cse(x)
         else:
             diag_outs = torch.stack(
                 [

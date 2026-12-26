@@ -522,3 +522,28 @@ def unit_vector_stf4(
     c2 = (r2 / float(n + 4)).reshape(*r2.shape, 1, 1, 1, 1)
     c0 = ((r2 * r2) / float((n + 2) * (n + 4))).reshape(*r2.shape, 1, 1, 1, 1)
     return uuuu - c2 * sym6_duu + c0 * sym3_dd
+
+
+def voigt_psd_square(
+    M: torch.Tensor,
+    eps: float = 0.0,
+    eye: Optional[torch.Tensor] = None,
+) -> torch.Tensor:
+    """Strictly O(3)-equivariant, Born-mechanically-stable PSD elasticity map C = M : M.
+
+    Given any rank-4 tensor `M: (..., n, n, n, n)`, symmetrizes `M` into Voigt space `V_4`
+    and computes `C_{ijkl} = sum_{p,q} M_{ijpq} M_{pqkl} + eps * I_sym_{ijkl}`.
+
+    For every nonzero symmetric strain `e_{ij} = e_{ji}`, the elastic energy density satisfies:
+        e : C : e = ||M : e||_F^2 + eps * ||e||_F^2 >= 0,
+    guaranteeing a positive semi-definite 6x6 Voigt stiffness matrix (Born stability) under
+    arbitrary O(n) rotations and reflections.
+    """
+    M_v = symmetrize_voigt(M)
+    C = torch.einsum("...ijpq,...pqkl->...ijkl", M_v, M_v)
+    if eps != 0.0:
+        n = M.shape[-1]
+        I = eye if eye is not None else torch.eye(n, device=M.device, dtype=M.dtype)
+        I_sym = 0.5 * (torch.einsum("ik,jl->ijkl", I, I) + torch.einsum("il,jk->ijkl", I, I))
+        C = C + eps * I_sym
+    return symmetrize_voigt(C)
