@@ -117,9 +117,12 @@ def load_rmd17_split01(molecule: str):
 
 
 def build_mace_spherical_potential():
-    """Matched 2-layer nu=3 MACE-style spherical potential using e3nn."""
+    """Matched 2-layer nu=3 MACE-style spherical potential using e3nn (eager mode for double-backprop)."""
     try:
-        from e3nn import o3  # type: ignore
+        from e3nn import o3, set_optimization_defaults  # type: ignore
+
+        # Critical for double-backprop forces: e3nn's TorchScript JIT stalls/hangs on create_graph=True
+        set_optimization_defaults(jit_script_fx=False)
     except ImportError:
         return None
 
@@ -223,7 +226,7 @@ def run_molecule_benchmark(
     (r_tr, sp_tr, e_tr, f_tr), (r_te, sp_te, e_te, f_te), num_sp = load_rmd17_split01(molecule)
     print(f"Atoms: {r_tr.shape[1]} | Species: {num_sp} | Epochs: {epochs}\n")
 
-    tr_loader = DataLoader(TensorDataset(r_tr, sp_tr, e_tr, f_tr), batch_size=16, shuffle=True)
+    tr_loader = DataLoader(TensorDataset(r_tr, sp_tr, e_tr, f_tr), batch_size=32, shuffle=True)
     te_loader = DataLoader(TensorDataset(r_te, sp_te, e_te, f_te), batch_size=64, shuffle=False)
     Q = random_reflection(device)
 
@@ -243,24 +246,28 @@ def run_molecule_benchmark(
 
     w_e, w_f = 1.0, 100.0
     for name, model in models:
+        print(f"Training {name}...", flush=True)
+        t_start = time.perf_counter()
         model = model.to(device)
         opt = torch.optim.Adam(model.parameters(), lr=3e-3, amsgrad=True)
         sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=epochs)
         n_params = sum(p.numel() for p in model.parameters())
 
-        for _ in range(epochs):
+        for ep in range(1, epochs + 1):
             model.train()
             for rb, sb, eb, fb in tr_loader:
                 rb, sb, eb, fb = rb.to(device), sb.to(device), eb.to(device), fb.to(device)
                 opt.zero_grad()
-                ep, fp = model(rb, sb, create_graph=True)
-                loss = w_e * ((ep - eb) ** 2).mean() + w_f * ((fp - fb) ** 2).mean()
+                ep_pred, fp_pred = model(rb, sb, create_graph=True)
+                loss = w_e * ((ep_pred - eb) ** 2).mean() + w_f * ((fp_pred - fb) ** 2).mean()
                 loss.backward()
                 torch.nn.utils.clip_grad_norm_(model.parameters(), 10.0)
                 opt.step()
                 if xm is not None:
                     xm.mark_step()  # type: ignore[attr-defined]
             sched.step()
+            if ep == 1 or ep % 10 == 0 or ep == epochs:
+                print(f"  epoch {ep:>2}/{epochs} ({time.perf_counter() - t_start:.1f}s)", flush=True)
 
         # Timing 1: Training step (B=16, double-backprop E + F)
         model.train()
@@ -329,8 +336,8 @@ def main() -> None:
     if MACESpherical is None:
         print("Note: e3nn not installed; running PlanarMACEPotential only.\n")
 
-    epochs = int(os.environ.get("RMD17_EPOCHS", "80"))
-    mols = [m.strip() for m in os.environ.get("RMD17_MOLECULES", "ethanol,aspirin").split(",") if m.strip()]
+    epochs = int(os.environ.get("RMD17_EPOCHS", "50"))
+    mols = [m.strip() for m in os.environ.get("RMD17_MOLECULES", "ethanol").split(",") if m.strip()]
     for mol in mols:
         run_molecule_benchmark(mol, device, xm, MACESpherical, epochs=epochs)
 

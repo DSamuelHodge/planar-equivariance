@@ -278,7 +278,9 @@ def load_mp_elasticity(max_nsites: int = 20, r_max: float = 5.0, k_max: int = 32
 def build_e3nn_real_baselines():
     try:
         from e3nn import io as e3io  # type: ignore
-        from e3nn import o3  # type: ignore
+        from e3nn import o3, set_optimization_defaults  # type: ignore
+
+        set_optimization_defaults(jit_script_fx=False)
     except ImportError:
         return None, None, None, None
 
@@ -426,11 +428,9 @@ def build_e3nn_real_baselines():
                 nn.SiLU(),
                 nn.Linear(hidden, 3 * mul),
             )
-            if has_prev:
-                self.tp_msg = o3.FullyConnectedTensorProduct(self.a_irreps, self.sh_irreps, self.a_irreps)
             # nu=2 symmetric product: A x A -> (0e + 1o + 2e)
             self.tp_nu2 = o3.FullyConnectedTensorProduct(self.a_irreps, self.a_irreps, self.a_irreps)
-            # nu=3 symmetric product: A x (A x A) -> 0e (4-body invariants) + equivariant update
+            # nu=3 symmetric product: A x (A x A) -> 0e (4-body invariants)
             self.tp_nu3_s = o3.FullyConnectedTensorProduct(self.a_irreps, self.a_irreps, self.s_irreps)
             self.lin_out = o3.Linear(self.a_irreps, self.a_irreps)
             self.node_mlp = nn.Sequential(
@@ -617,12 +617,14 @@ def run_qm7b_benchmark(device: torch.device, xm: object | None, E3NNPol, MACEPol
 
     I3 = torch.eye(3, device=device).unsqueeze(0)
     for name, model in models:
+        print(f"Training {name}...", flush=True)
+        t_start = time.perf_counter()
         model = model.to(device)
         opt = torch.optim.Adam(model.parameters(), lr=5e-3)
         sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=25)
         n_params = sum(p.numel() for p in model.parameters())
 
-        for _ in range(25):
+        for ep in range(1, 26):
             model.train()
             for pb, sb, mb, ab in tr_loader:
                 pb, sb, mb, ab = pb.to(device), sb.to(device), mb.to(device), ab.to(device)
@@ -633,6 +635,8 @@ def run_qm7b_benchmark(device: torch.device, xm: object | None, E3NNPol, MACEPol
                 if xm is not None:
                     xm.mark_step()  # type: ignore[attr-defined]
             sched.step()
+            if ep in (5, 15, 25):
+                print(f"  epoch {ep:>2}/25 ({time.perf_counter() - t_start:.1f}s)", flush=True)
 
         # Timing on batch=64
         model.train()
@@ -723,12 +727,14 @@ def run_mp_elasticity_benchmark(device: torch.device, xm: object | None, E3NNEla
         models.append(("MACE-style Spherical ACE ElasticityMPNN (nu=3)", MACEElast(num_species=num_sp, mul=3, hidden=32)))
 
     for name, model in models:
+        print(f"Training {name}...", flush=True)
+        t_start = time.perf_counter()
         model = model.to(device)
         opt = torch.optim.Adam(model.parameters(), lr=3e-3, weight_decay=1e-4)
         sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=40)
         n_params = sum(p.numel() for p in model.parameters())
 
-        for _ in range(40):
+        for ep in range(1, 41):
             model.train()
             for sb, amb, rlb, nbb, emb, cvb, cb in tr_loader:
                 sb, amb, rlb, nbb, emb, cvb, cb = (
@@ -748,6 +754,8 @@ def run_mp_elasticity_benchmark(device: torch.device, xm: object | None, E3NNEla
                 if xm is not None:
                     xm.mark_step()  # type: ignore[attr-defined]
             sched.step()
+            if ep in (10, 20, 40):
+                print(f"  epoch {ep:>2}/40 ({time.perf_counter() - t_start:.1f}s)", flush=True)
 
         # Timing on batch=32
         model.train()
