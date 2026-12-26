@@ -10,7 +10,7 @@ description: Matrix-free Cartesian equivariant tensor engine for O(n), SO(n), Sp
 ## Two Complementary Tracks
 
 1. **[Classical Matrix-Free Engine](/classical-engine)** — Implements Pearce-Crump’s diagrammatic factorization (`sigma_in -> planar_mult -> sigma_out`) without materializing dense `(n^l, n^k)` intertwiners or `n^n` Levi-Civita tensors. Includes production-oriented modules for **CFD turbulence closures** (`InvariantGatedPlanarClosure`), **Hamiltonian phase-space dynamics** (`SymplecticPlanarFlow`), and **molecular/materials tensor properties** (`CartesianPolarizabilityNet`, `CartesianElasticityMPNN`).
-2. **[Differentiable `U_q(sl_2)` & Quantum Symmetry Discovery](/quantum-symmetry)** — Parameterizes the braided ribbon primitives (`cap`, `cup`, `R_check`, `R_check_inv`) by continuous complex $q = e^{\log r + i\gamma}$, enabling gradient-based recovery of unknown spin-chain anisotropy $\Delta$ under noise and coupled with a zero-loop vectorized GPU/TPU MPS VQE (`L = 100+`).
+2. **[Differentiable `U_q(sl_2)` & Quantum Symmetry Discovery](/quantum-symmetry)** — Parameterizes the braided ribbon primitives (`cap`, `cup`, `R_check`, `R_check_inv`) by continuous complex $$q = e^{\log r + i\gamma}$$, enabling gradient-based recovery of unknown spin-chain anisotropy $$\Delta$$ under noise and coupled with a zero-loop vectorized GPU/TPU MPS VQE (`L = 100+`).
 
 ## Installation
 
