@@ -68,6 +68,55 @@ class GaussianRadialBasis(nn.Module):
         return rbf, cutoff
 
 
+class BesselRadialBasis(nn.Module):
+    """Orthogonal 3D Radial Bessel basis (DimeNet/MACE) with C^2 quintic polynomial cutoff.
+
+    Computes `sqrt(2 / r_max) * sin(f_n * r) / r * f_env(r)` with frequencies initialized to
+    `f_n = n * pi / r_max` (trainable by default), providing orthogonal radial conditioning
+    and smooth second derivatives for conservative forces and crystal elasticity.
+    """
+
+    def __init__(
+        self,
+        num_rbf: int = 20,
+        r_max: float = 5.0,
+        trainable: bool = True,
+    ) -> None:
+        super().__init__()
+        self.num_rbf = num_rbf
+        self.r_max = r_max
+        self.norm = math.sqrt(2.0 / r_max)
+        freqs = torch.arange(1, num_rbf + 1, dtype=torch.float32) * (math.pi / r_max)
+        if trainable:
+            self.freqs = nn.Parameter(freqs)
+        else:
+            self.register_buffer("freqs", freqs)
+
+    def forward(self, dist: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor]:
+        """Return `(rbf, cutoff)` for pairwise distances `dist: (*shape)`."""
+        x = (dist / self.r_max).clamp(max=1.0)
+        x3 = x * x * x
+        cutoff = (1.0 - 10.0 * x3 + 15.0 * x3 * x - 6.0 * x3 * x * x) * (dist < self.r_max).to(
+            dist.dtype
+        ) * (dist > 1e-4).to(dist.dtype)
+        d_safe = dist.clamp(min=1e-4).unsqueeze(-1)
+        rbf = (self.norm * torch.sin(d_safe * self.freqs.to(dist.dtype)) / d_safe) * cutoff.unsqueeze(-1)
+        return rbf, cutoff
+
+
+def _build_radial_basis(
+    radial_basis: str,
+    num_rbf: int,
+    r_max: float,
+    smooth_envelope: bool = False,
+) -> nn.Module:
+    if radial_basis == "bessel":
+        return BesselRadialBasis(num_rbf=num_rbf, r_max=r_max, trainable=True)
+    if radial_basis == "gaussian":
+        return GaussianRadialBasis(num_rbf=num_rbf, r_max=r_max, smooth_envelope=smooth_envelope)
+    raise ValueError(f"radial_basis must be 'gaussian' or 'bessel', got {radial_basis!r}.")
+
+
 def compute_pairwise_geometry(
     pos: torch.Tensor,
 ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
@@ -241,11 +290,12 @@ class CartesianElasticityMPNN(nn.Module):
         tensor_channels: int = 3,
         hidden: int = 32,
         rank4_bottleneck: int = 4,
+        radial_basis: str = "gaussian",
     ) -> None:
         super().__init__()
         self.c = tensor_channels
         self.register_buffer("eye3", torch.eye(3))
-        self.rbf = GaussianRadialBasis(num_rbf=num_rbf, r_max=r_max)
+        self.rbf = _build_radial_basis(radial_basis, num_rbf=num_rbf, r_max=r_max)
         self.species_emb = nn.Embedding(num_species, emb_dim)
         self.norm1 = nn.LayerNorm(emb_dim)
         self.norm2 = nn.LayerNorm(emb_dim)
@@ -713,11 +763,12 @@ class CartesianACEPolarizabilityNet(nn.Module):
         r_max: float = 5.0,
         tensor_channels: int = 4,
         hidden: int = 32,
+        radial_basis: str = "gaussian",
     ) -> None:
         super().__init__()
         self.c = tensor_channels
         self.register_buffer("eye3", torch.eye(3))
-        self.rbf = GaussianRadialBasis(num_rbf=num_rbf, r_max=r_max)
+        self.rbf = _build_radial_basis(radial_basis, num_rbf=num_rbf, r_max=r_max)
         self.species_emb = nn.Embedding(num_species, emb_dim)
         self.species_iso = nn.Embedding(num_species, 1)
 
@@ -788,11 +839,12 @@ class CartesianACEElasticityMPNN(nn.Module):
         tensor_channels: int = 3,
         hidden: int = 32,
         rank4_bottleneck: int = 4,
+        radial_basis: str = "gaussian",
     ) -> None:
         super().__init__()
         self.c = tensor_channels
         self.register_buffer("eye3", torch.eye(3))
-        self.rbf = GaussianRadialBasis(num_rbf=num_rbf, r_max=r_max)
+        self.rbf = _build_radial_basis(radial_basis, num_rbf=num_rbf, r_max=r_max)
         self.species_emb = nn.Embedding(num_species, emb_dim)
 
         self.ace1 = PlanarACEBlock(
@@ -927,9 +979,10 @@ class PlanarMACEPotential(nn.Module):
         r_max: float = 5.0,
         tensor_channels: int = 6,
         hidden: int = 48,
+        radial_basis: str = "gaussian",
     ) -> None:
         super().__init__()
-        self.rbf = GaussianRadialBasis(num_rbf=num_rbf, r_max=r_max, smooth_envelope=True)
+        self.rbf = _build_radial_basis(radial_basis, num_rbf=num_rbf, r_max=r_max, smooth_envelope=True)
         self.species_emb = nn.Embedding(num_species, emb_dim)
         self.species_e0 = nn.Embedding(num_species, 1)
 

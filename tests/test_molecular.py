@@ -206,3 +206,27 @@ def test_planar_mace_potential_conservation_equivariance_and_double_backprop():
     loss.backward()
     for p in model.parameters():
         assert p.grad is not None and torch.isfinite(p.grad).all()
+
+
+def test_bessel_radial_basis_equivariance_and_double_backprop():
+    torch.manual_seed(7)
+    model = PlanarMACEPotential(
+        num_species=3, emb_dim=12, tensor_channels=3, hidden=24, radial_basis="bessel"
+    ).double()
+    Q = _random_o3_reflection(seed=77)
+    pos = (torch.randn(2, 6, 3, dtype=torch.float64) * 1.4).requires_grad_(True)
+    sp = torch.randint(0, 3, (2, 6))
+
+    model.eval()
+    e, f = model(pos, sp, create_graph=False)
+    pos_r = torch.einsum("ij,bnj->bni", Q, pos.detach()).requires_grad_(True)
+    e_r, f_r = model(pos_r, sp, create_graph=False)
+    assert torch.allclose(e_r, e, atol=1e-11)
+    assert torch.allclose(f_r, torch.einsum("ij,bnj->bni", Q, f), atol=1e-11)
+    assert torch.allclose(f.sum(dim=1), torch.zeros(2, 3, dtype=torch.float64), atol=1e-11)
+
+    model.train()
+    e_t, f_t = model(pos, sp, create_graph=True)
+    (e_t.pow(2).mean() + f_t.pow(2).mean()).backward()
+    for p in model.parameters():
+        assert p.grad is not None and torch.isfinite(p.grad).all()
