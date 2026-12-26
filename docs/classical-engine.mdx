@@ -42,3 +42,4 @@ For high-order maps with `num_basis >= 20` (such as `4 -> 4`), `MatrixFreePlanar
   - `CartesianACEPolarizabilityNet` ($$\nu=3$$ molecular polarizability)
   - `CartesianACEElasticityMPNN` ($$\nu=3$$ periodic crystal elasticity)
   - `PlanarMACEPotential`: Conservative $$E(3)$$-invariant interatomic potential with $$C^2$$-smooth quintic polynomial radial envelope and exact autograd forces $$F_i = -\nabla_{\mathbf{r}_i} E$$.
+  - `BesselRadialBasis` (`radial_basis="bessel"`): Trainable orthogonal 3D spherical Bessel radial basis initialized to $$f_n = n\pi/r_{\max}$$ with $$C^2$$-smooth quintic envelope $$1 - 10x^3 + 15x^4 - 6x^5$$ (`(dist > 1e-4)` masks self-edges while keeping distinct-atom distances $$C^\infty$$).
