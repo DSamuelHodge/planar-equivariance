@@ -199,6 +199,34 @@ Zero Python loops over $L$ (batched brickwork `safe_svd` + $O(\log_2 L)$ log-sca
 
 ---
 
+## 9. Engine Math Upgrades: Rank-Batched Double-CSE & Hybrid Blocked MPS Scan
+
+`python benchmarks/bench_engine_upgrades.py` (NVIDIA Tesla T4 GPU, `PyTorch 2.14.1+cu130`):
+
+### Rank-Batched Double-CSE vs. Naive Stacked `MatrixFreePlanarLinear` (`O(n)`)
+
+| Map | `n` | `C` | Naive ms | CSE ms | Speedup | Peak VRAM (Naive → CSE) |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| `4 -> 4` (91 diagrams) | 3 | 16 | `8.75` | **`6.09`** | **1.44×** | `31.1 → 19.0 MB` (**-39%**) |
+| `4 -> 4` (91 diagrams) | 3 | 32 | `9.13` | **`5.45`** | **1.68×** | `46.4 → 22.9 MB` (**-51%**) |
+| `4 -> 2` (15 diagrams) | 3 | 32 | **`1.74`** | `2.92` | `0.60×` | `17.8 → 18.2 MB` |
+| `4 -> 2` (15 diagrams) | 8 | 16 | **`1.79`** | `2.39` | `0.75×` | `22.2 → 22.8 MB` |
+
+`use_bottleneck_cse="auto"` activates rank-batched CSE when `num_basis >= 20` and keeps single-stack when `num_basis < 20`.
+
+### Fused L+R Kogge–Stone vs. Hybrid Blocked Parallel Scan vs. Sequential MPS Envs
+
+| $L$ | $\chi$ | Fused L+R KS (T4) | Hybrid Blocked (T4) | Sequential $O(L\chi^3)$ (T4) | Best Speedup vs. Seq |
+| :---: | :---: | :---: | :---: | :---: | :---: |
+| 32 | 8 | **`16.55 ms`** | `27.82 ms` | `115.63 ms` | **7.0×** |
+| 64 | 8 | **`18.24 ms`** | `27.87 ms` | `216.97 ms` | **11.9×** |
+| 128 | 8 | **`23.93 ms`** | `31.30 ms` | `437.96 ms` | **18.3×** |
+| 64 | 12 | `49.52 ms` | **`31.80 ms`** | `216.71 ms` | **6.81×** (**1.56×** vs. KS) |
+
+`env_mode="auto"` dispatches $\chi \le 8 \to$ Fused L+R Kogge–Stone, $9 \le \chi \le 16 \to$ Hybrid Blocked Parallel Scan, $\chi > 16 \to$ Normalized Sequential.
+
+---
+
 ## Reproducing
 
 ```bash
@@ -207,9 +235,9 @@ python benchmarks/analyze_brauer_conditioning.py
 python benchmarks/bench_matrix_free.py
 python benchmarks/bench_continuum.py
 python benchmarks/bench_tbnn_baselines.py
-python benchmarks/bench_symplectic.py
 python benchmarks/bench_q_discovery.py
 python benchmarks/bench_molecular_tensors.py
 python benchmarks/bench_real_data.py
 python benchmarks/bench_rmd17.py
+python benchmarks/bench_engine_upgrades.py
 ```
