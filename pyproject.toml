@@ -5,14 +5,41 @@ build-backend = "hatchling.build"
 [project]
 name = "planar-equivariance"
 version = "0.2.0"
-description = "Matrix-free equivariant tensor engine for O(n), SO(n), Sp(n), and S_n using Pearce-Crump diagrammatic factorization"
+description = "Matrix-free equivariant tensor engine for O(n), SO(n), Sp(n), and S_n using Pearce-Crump diagrammatic factorization, plus differentiable U_q(sl_2) quantum symmetry layers."
 readme = "README.md"
 requires-python = ">=3.10"
 license = {text = "MIT"}
+keywords = [
+    "equivariance",
+    "geometric-deep-learning",
+    "diagrammatic-algebra",
+    "brauer-algebra",
+    "quantum-groups",
+    "uq-sl2",
+    "matrix-product-states",
+    "pytorch",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Science/Research",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+    "Topic :: Scientific/Engineering :: Physics",
+]
 dependencies = [
     "torch>=2.1",
     "numpy>=1.24",
 ]
+
+[project.urls]
+Homepage = "https://dsamuelhodge.github.io/planar-equivariance/"
+Repository = "https://github.com/DSamuelHodge/planar-equivariance"
+Documentation = "https://dsamuelhodge.github.io/planar-equivariance/"
+Issues = "https://github.com/DSamuelHodge/planar-equivariance/issues"
 
 [project.optional-dependencies]
 dev = [
@@ -21,6 +48,10 @@ dev = [
 export = [
     "onnx>=1.15",
     "onnxruntime>=1.16",
+]
+bench = [
+    "e3nn>=0.5",
+    "scipy>=1.10",
 ]
 
 [tool.hatch.build.targets.wheel]

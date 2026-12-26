@@ -16,7 +16,7 @@ from planar_eq.quantum.primitives import (
 )
 
 QMode = Literal["real", "unit_circle", "complex"]
-GateMode = Literal["none", "bilinear", "tanh"]
+GateMode = Literal["none", "bilinear", "tanh", "mlp_tanh"]
 
 # Full-rank basis for Hom_{U_q(sl_2)}(V^{\otimes 2}, V^{\otimes 2}), dim = C_2 = 2.
 BASIS_2_TO_2: List[BraidedFactorization] = [
@@ -114,6 +114,8 @@ class QuantumScalarGate(nn.Module):
       - `gate_mode="bilinear"`: holomorphic finite-degree morphism `h + g(s) * h`
         (pole-free on all of C).
       - `gate_mode="tanh"`: analytic gate `tanh(W s + b) * h`.
+      - `gate_mode="mlp_tanh"`: 2-layer `Linear -> SiLU -> Linear -> tanh` scalar gate
+        for real `q_mode="real"` (rejects complex tensors since `SiLU` is non-holomorphic).
     """
 
     def __init__(
@@ -122,13 +124,18 @@ class QuantumScalarGate(nn.Module):
         gate_mode: GateMode = "bilinear",
         use_quadratic: bool = False,
         complex_weights: bool = False,
+        hidden_dim: Optional[int] = None,
         dtype: torch.dtype = torch.float32,
     ) -> None:
         super().__init__()
         if channels < 1:
             raise ValueError(f"channels must be >= 1, got {channels}.")
-        if gate_mode not in ("none", "bilinear", "tanh"):
-            raise ValueError(f"Unknown gate_mode {gate_mode!r}. Expected 'none', 'bilinear', or 'tanh'.")
+        if gate_mode not in ("none", "bilinear", "tanh", "mlp_tanh"):
+            raise ValueError(
+                f"Unknown gate_mode {gate_mode!r}. Expected 'none', 'bilinear', 'tanh', or 'mlp_tanh'."
+            )
+        if gate_mode == "mlp_tanh" and complex_weights:
+            raise ValueError("gate_mode='mlp_tanh' uses SiLU and only supports real weights/tensors.")
 
         self.channels = channels
         self.gate_mode = gate_mode
@@ -140,16 +147,27 @@ class QuantumScalarGate(nn.Module):
             else (torch.complex128 if (complex_weights and dtype == torch.float64) else dtype)
         )
 
-        if gate_mode != "none":
+        if gate_mode in ("bilinear", "tanh"):
             self.proj = nn.Parameter(torch.empty(channels, in_features, dtype=w_dtype))
             nn.init.normal_(self.proj, mean=0.0, std=1.0 / math.sqrt(in_features))
             if gate_mode == "tanh":
                 self.bias = nn.Parameter(torch.zeros(channels, dtype=w_dtype))
             else:
                 self.register_parameter("bias", None)
+            self.mlp = None
+        elif gate_mode == "mlp_tanh":
+            self.register_parameter("proj", None)
+            self.register_parameter("bias", None)
+            h_dim = hidden_dim if hidden_dim is not None else max(16, 2 * in_features)
+            self.mlp = nn.Sequential(
+                nn.Linear(in_features, h_dim, dtype=dtype),
+                nn.SiLU(),
+                nn.Linear(h_dim, channels, dtype=dtype),
+            )
         else:
             self.register_parameter("proj", None)
             self.register_parameter("bias", None)
+            self.mlp = None
 
     def forward(self, h: torch.Tensor, cap: torch.Tensor) -> torch.Tensor:
         if self.gate_mode == "none":
@@ -171,6 +189,15 @@ class QuantumScalarGate(nn.Module):
             feats = torch.cat([s1, s2], dim=-1)
         else:
             feats = s1
+
+        if self.gate_mode == "mlp_tanh":
+            if h_c.is_complex() or cap_c.is_complex():
+                raise ValueError(
+                    "gate_mode='mlp_tanh' uses SiLU and requires real inputs/primitives (q_mode='real')."
+                )
+            assert self.mlp is not None
+            gate = torch.tanh(self.mlp(feats))
+            return gate.unsqueeze(-1).unsqueeze(-1) * h_c
 
         proj = self.proj.to(common_dtype) if self.proj.dtype != common_dtype else self.proj
         gate_pre = torch.einsum("oi,bi->bo", proj, feats)

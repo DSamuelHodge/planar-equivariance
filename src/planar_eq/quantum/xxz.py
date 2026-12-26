@@ -39,12 +39,20 @@ class SafeSVD(torch.autograd.Function):
 
         Uh_dU = U.mH @ dU
         Vh_dV = V.mH @ dV
+        S_inv = S / (s2 + eps)
 
         if torch.is_complex(U):
-            # Complex SVD backward (Liao et al. 2019 / Wan & Zhang 2019)
-            u_term = F_mat * (Uh_dU - Uh_dU.mH) * S.unsqueeze(-2)
-            v_term = S.unsqueeze(-1) * (F_mat * (Vh_dV - Vh_dV.mH))
-            J = torch.diag_embed(dS.to(U.dtype)) + u_term + v_term
+            # Complex SVD backward (Liao et al. 2019 / Wan & Zhang 2019) including diagonal phase term
+            aU = Uh_dU - Uh_dU.mH
+            aV = Vh_dV - Vh_dV.mH
+            u_term = F_mat * aU * S.unsqueeze(-2)
+            v_term = S.unsqueeze(-1) * (F_mat * aV)
+            diag_phase = (
+                0.25
+                * (aU.diagonal(dim1=-2, dim2=-1) - aV.diagonal(dim1=-2, dim2=-1))
+                * S_inv
+            )
+            J = torch.diag_embed(dS.to(U.dtype) + diag_phase) + u_term + v_term
         else:
             J = (
                 torch.diag_embed(dS)
@@ -54,7 +62,6 @@ class SafeSVD(torch.autograd.Function):
 
         dA = U @ J @ Vh
 
-        S_inv = S / (s2 + eps)
         if U.shape[-2] > U.shape[-1]:
             dU_perp = dU - U @ Uh_dU
             dA = dA + (dU_perp * S_inv.unsqueeze(-2)) @ Vh
@@ -477,6 +484,307 @@ def _hybrid_blocked_envs(
     return L_env, log_L, R_env, log_R, norm_sq, log_Z
 
 
+def compute_biorthogonal_expectation(
+    cores_left: Union[torch.Tensor, List[torch.Tensor]],
+    cores_right: Union[torch.Tensor, List[torch.Tensor]],
+    h_bond: torch.Tensor,
+    env_mode: str = "auto",
+    block_size: int = 4,
+) -> Tuple[torch.Tensor, torch.Tensor]:
+    """Compute biorthogonal Rayleigh quotient `<psi_L|H|psi_R> / <psi_L|psi_R>` for MPS.
+
+    Designed for the non-Hermitian PT-symmetric unit-circle regime (`q = exp(i * gamma)`),
+    where the left and right eigenstates of `H(q)` differ (`<psi_L| = <psi_R^*|` for the
+    complex-symmetric Pasquier-Saleur XXZ chain, or two independent variational MPS).
+
+    Returns `(energy, overlap_ratio)` where `overlap_ratio = |<psi_L|psi_R>|^2 / (||psi_L||^2 ||psi_R||^2)`.
+    """
+    C_L = _stack_cores(cores_left)
+    C_R = _stack_cores(cores_right)
+    if C_L.shape != C_R.shape:
+        raise ValueError(
+            f"cores_left shape {tuple(C_L.shape)} must match cores_right shape {tuple(C_R.shape)}."
+        )
+    L, chi, _, _ = C_R.shape
+    device = C_R.device
+    dtype = torch.promote_types(C_L.dtype, C_R.dtype)
+    dtype = torch.promote_types(dtype, h_bond.dtype)
+    C_L = C_L.to(dtype=dtype, device=device)
+    C_R = C_R.to(dtype=dtype, device=device)
+    hb = h_bond.reshape(2, 2, 2, 2).to(dtype=dtype, device=device)
+    real_dtype = C_R.real.dtype if torch.is_complex(C_R) else dtype
+
+    # Transfer matrix T_{L->R} with C_R on ket, C_L^* on bra
+    def _overlap_envs(A_ket: torch.Tensor, B_bra: torch.Tensor):
+        mode = env_mode
+        if mode == "auto":
+            mode = "kogge_stone" if chi <= 8 else "sequential"
+        if mode == "kogge_stone":
+            D = chi * chi
+            T = torch.einsum("sadc,sbde->sabce", A_ket, B_bra.conj()).reshape(L, D, D)
+            P, log_P, Q, log_Q = _parallel_scan_both(T)
+            e0 = torch.zeros((1, chi, chi), device=device, dtype=dtype)
+            e0[0, 0, 0] = 1.0
+            zero_log = torch.zeros((1,), device=device, dtype=real_dtype)
+            L_b = torch.cat([e0, P[:-2, 0, :].reshape(L - 2, chi, chi)], dim=0) if L > 2 else e0
+            log_L_b = torch.cat([zero_log, log_P[:-2]], dim=0) if L > 2 else zero_log
+            R_b = torch.cat([Q[2:, :, 0].reshape(L - 2, chi, chi), e0], dim=0) if L > 2 else e0
+            log_R_b = torch.cat([log_Q[2:], zero_log], dim=0) if L > 2 else zero_log
+            return L_b, log_L_b, R_b, log_R_b, P[L - 1, 0, 0], log_P[L - 1]
+        # Normalized sequential left/right scan
+        L_list: List[torch.Tensor] = []
+        log_L_list: List[torch.Tensor] = []
+        cur = torch.zeros((chi, chi), device=device, dtype=dtype)
+        cur[0, 0] = 1.0
+        log_cur = torch.zeros((), device=device, dtype=real_dtype)
+        L_list.append(cur)
+        log_L_list.append(log_cur)
+        for s in range(L):
+            nxt = torch.einsum("ab,adc,bde->ce", cur, A_ket[s], B_bra[s].conj())
+            sc = nxt.abs().amax().clamp(min=1e-12)
+            cur = nxt / sc
+            log_cur = log_cur + torch.log(sc)
+            L_list.append(cur)
+            log_L_list.append(log_cur)
+
+        R_list: List[torch.Tensor] = [torch.empty(0)] * (L + 1)
+        log_R_list: List[torch.Tensor] = [torch.empty(0)] * (L + 1)
+        rcur = torch.zeros((chi, chi), device=device, dtype=dtype)
+        rcur[0, 0] = 1.0
+        log_rcur = torch.zeros((), device=device, dtype=real_dtype)
+        R_list[L] = rcur
+        log_R_list[L] = log_rcur
+        for s in range(L - 1, -1, -1):
+            nxt = torch.einsum("adc,bde,ce->ab", A_ket[s], B_bra[s].conj(), rcur)
+            sc = nxt.abs().amax().clamp(min=1e-12)
+            rcur = nxt / sc
+            log_rcur = log_rcur + torch.log(sc)
+            R_list[s] = rcur
+            log_R_list[s] = log_rcur
+        L_env = torch.stack(L_list, dim=0)
+        log_L = torch.stack(log_L_list, dim=0)
+        R_env = torch.stack(R_list, dim=0)
+        log_R = torch.stack(log_R_list, dim=0)
+        return L_env[: L - 1], log_L[: L - 1], R_env[2 : L + 1], log_R[2 : L + 1], L_env[L, 0, 0], log_L[L]
+
+    L_bonds, log_L_bonds, R_bonds, log_R_bonds, ov_raw, log_ov = _overlap_envs(C_R, C_L)
+    # Guard tiny biorthogonal overlap near exceptional points
+    eps = 1e-12
+    ov_safe = ov_raw + torch.where(ov_raw.abs() < eps, torch.full_like(ov_raw, eps), torch.zeros_like(ov_raw))
+
+    theta_R = torch.einsum("badc,bces->bades", C_R[:-1], C_R[1:])
+    theta_L = torch.einsum("badc,bces->bades", C_L[:-1], C_L[1:])
+    h_theta_R = torch.einsum("ijde,blder->blijr", hb, theta_R)
+
+    scale = torch.exp((log_L_bonds + log_R_bonds - log_ov).clamp(min=-60.0, max=60.0))
+    e_raw = torch.einsum("bac,baijr,bcijs,brs->b", L_bonds, h_theta_R, theta_L.conj(), R_bonds)
+    energy = ((e_raw * scale) / ov_safe).sum()
+
+    # Normalized overlap ratio |<psi_L|psi_R>|^2 / (||psi_L||^2 ||psi_R||^2)
+    _, _, _, _, norm_R, log_ZR = _overlap_envs(C_R, C_R)
+    _, _, _, _, norm_L, log_ZL = _overlap_envs(C_L, C_L)
+    log_ratio = (2.0 * log_ov - log_ZR - log_ZL).clamp(min=-80.0, max=80.0)
+    ov_mag = ov_raw.abs().pow(2) / (norm_R.real * norm_L.real).clamp(min=1e-24)
+    overlap_ratio = (ov_mag * torch.exp(log_ratio)).clamp(min=0.0, max=1.0)
+    return energy, overlap_ratio
+
+
+def compute_eigenvalue_residual(
+    psi: torch.Tensor,
+    q: torch.Tensor | complex | float,
+    energy: torch.Tensor | complex | float | None = None,
+    J: float | torch.Tensor = 1.0,
+    h_z: float | torch.Tensor = 0.0,
+) -> Tuple[torch.Tensor, torch.Tensor]:
+    """Exact statevector eigenvalue-variance residual `||(H(q) - E)|psi>||^2 / ||psi||^2`.
+
+    Suitable for both Hermitian (real `q`) and non-Hermitian PT-symmetric (unit-circle/complex `q`)
+    XXZ Hamiltonians. When `energy is None`, uses the optimal Rayleigh quotient
+    `E = <psi|H(q)|psi> / <psi|psi>`, which eliminates `E` analytically for Hamiltonian learning
+    and non-Hermitian eigenstate VQE.
+
+    Returns `(residual, energy)`.
+    """
+    if psi.ndim != 1:
+        raise ValueError(f"Expected 1D statevector psi of shape (2^L,), got {tuple(psi.shape)}.")
+    dim = psi.shape[0]
+    L = int(round(math.log2(dim)))
+    if (1 << L) != dim:
+        raise ValueError(f"Statevector length {dim} must be a power of 2.")
+
+    q_t = q if isinstance(q, torch.Tensor) else torch.tensor(q, device=psi.device)
+    dtype = torch.promote_types(psi.dtype, q_t.dtype)
+    psi_c = psi.to(dtype=dtype)
+    h_bond = build_pauli_xxz_bond(q_t, J=J, device=psi.device, dtype=dtype)
+    h_psi = apply_xxz_matrix_free(psi_c, L, h_bond, h_z=h_z)
+    norm_sq = torch.vdot(psi_c, psi_c).real.clamp(min=1e-24)
+
+    if energy is None:
+        E = torch.vdot(psi_c, h_psi) / norm_sq
+    else:
+        E = energy if isinstance(energy, torch.Tensor) else torch.tensor(energy, device=psi.device, dtype=dtype)
+        E = E.to(device=psi.device, dtype=dtype)
+
+    res_vec = h_psi - E * psi_c
+    residual = torch.vdot(res_vec, res_vec).real / norm_sq
+    return residual.clamp(min=0.0), E
+
+
+def build_xxz_mpo_tensors(
+    q: torch.Tensor | complex | float,
+    L: int,
+    energy: torch.Tensor | complex | float = 0.0,
+    J: float | torch.Tensor = 1.0,
+    h_z: float | torch.Tensor = 0.0,
+    device=None,
+    dtype: torch.dtype | None = None,
+) -> torch.Tensor:
+    """Build exact bond-dimension-5 MPO tensor `(L, 5, 2, 2, 5)` for `H_XXZ(q) - energy * I`.
+
+    Virtual indices: `0 = start`, `1 = sigma^x`, `2 = sigma^y`, `3 = sigma^z`, `4 = end`.
+    The boundary field `-(J/2) h_b (sigma_1^z - sigma_L^z)` is encoded strictly at sites 0 and L-1,
+    matching `apply_xxz_matrix_free(..., build_pauli_xxz_bond(q, J), h_z=h_z)` to machine precision.
+    """
+    q_t = q if isinstance(q, torch.Tensor) else torch.tensor(q, device=device)
+    if dtype is None:
+        dtype = torch.complex128 if q_t.dtype == torch.complex128 else (
+            torch.complex64 if q_t.is_complex() else q_t.dtype
+        )
+    if device is None:
+        device = q_t.device
+    q_t = q_t.to(device=device, dtype=dtype)
+    J_t = (J if isinstance(J, torch.Tensor) else torch.tensor(J, device=device)).to(device=device, dtype=dtype)
+    hz_t = (h_z if isinstance(h_z, torch.Tensor) else torch.tensor(h_z, device=device)).to(device=device, dtype=dtype)
+    E_t = (energy if isinstance(energy, torch.Tensor) else torch.tensor(energy, device=device)).to(device=device, dtype=dtype)
+
+    delta = 0.5 * (q_t + 1.0 / q_t)
+    h_b = 0.5 * (q_t - 1.0 / q_t)
+    cx = 0.5 * J_t
+    cy = 0.5 * J_t
+    cz = 0.5 * J_t * delta
+    alpha = -0.5 * J_t * delta
+    beta = -0.5 * J_t * h_b
+
+    I2 = torch.eye(2, device=device, dtype=dtype)
+    sx = torch.tensor([[0.0, 1.0], [1.0, 0.0]], device=device, dtype=dtype)
+    if dtype.is_complex:
+        sy = torch.tensor([[0.0, -1.0j], [1.0j, 0.0]], device=device, dtype=dtype)
+    else:
+        # Fallback for real q: (c_y * sy) x sy is real; use -i*sy factor absorbed below
+        sy = torch.tensor([[0.0, -1.0], [1.0, 0.0]], device=device, dtype=dtype)
+    sz = torch.tensor([[1.0, 0.0], [0.0, -1.0]], device=device, dtype=dtype)
+
+    # For real dtype, (i*sy) x (i*sy) = - (sy x sy), so flip left factor sign for real-only MPO
+    sy_left = cy * sy if dtype.is_complex else -cy * sy
+
+    zero2 = torch.zeros((2, 2), device=device, dtype=dtype)
+    W_base = torch.stack(
+        [
+            torch.stack([I2, cx * sx, sy_left, cz * sz, zero2], dim=0),
+            torch.stack([zero2, zero2, zero2, zero2, sx], dim=0),
+            torch.stack([zero2, zero2, zero2, zero2, sy], dim=0),
+            torch.stack([zero2, zero2, zero2, zero2, sz], dim=0),
+            torch.stack([zero2, zero2, zero2, zero2, I2], dim=0),
+        ],
+        dim=0,
+    )  # (5, 5, 2, 2) -> permute to (5, 2, 2, 5): (w_in, s_out, s_in, w_out)
+    W_base = W_base.permute(0, 2, 3, 1)
+
+    scalar_site = ((L - 1) * alpha - E_t) / float(L)
+    W_list = []
+    for site in range(L):
+        b_site = hz_t
+        if site == 0:
+            b_site = b_site + beta
+        if site == L - 1:
+            b_site = b_site - beta
+        corner = scalar_site * I2 + b_site * sz
+        # Out-of-place update of W[0, :, :, 4]
+        top_row = torch.cat([W_base[0:1, :, :, :4], corner.view(1, 2, 2, 1)], dim=-1)
+        W_site = torch.cat([top_row, W_base[1:]], dim=0)
+        W_list.append(W_site)
+    return torch.stack(W_list, dim=0)
+
+
+def compute_mps_eigenvalue_residual(
+    cores: Union[torch.Tensor, List[torch.Tensor]],
+    q: torch.Tensor | complex | float,
+    energy: torch.Tensor | complex | float | None = None,
+    J: float | torch.Tensor = 1.0,
+    h_z: float | torch.Tensor = 0.0,
+    env_mode: str = "auto",
+) -> Tuple[torch.Tensor, torch.Tensor]:
+    """Exact `O(L * D_W^2 * chi^3)` MPS residual `||(H(q) - E)|psi>||^2 / ||psi||^2` for ANY `L`.
+
+    Uses the exact bond-dimension-5 MPO for `H_XXZ(q) - E * I`, avoiding both `O(2^L)` memory
+    and `O(L^2)` bond-pair blowup. Fully differentiable in both `cores` and `q` (safe for
+    non-Hermitian unit-circle and complex `q` at `L = 128+`).
+    """
+    C = _stack_cores(cores)
+    L, chi, _, _ = C.shape
+    device = C.device
+    q_t = q if isinstance(q, torch.Tensor) else torch.tensor(q, device=device)
+    dtype = torch.promote_types(C.dtype, q_t.dtype)
+    C = C.to(dtype=dtype)
+    real_dtype = C.real.dtype if torch.is_complex(C) else dtype
+
+    if energy is None:
+        h_bond = build_pauli_xxz_bond(q_t, J=J, device=device, dtype=dtype)
+        # Preserve complex Rayleigh quotient <psi|H(q)|psi>/<psi|psi> for non-Hermitian q
+        E_est, _ = compute_biorthogonal_expectation(C, C, h_bond, env_mode=env_mode)
+        if isinstance(h_z, torch.Tensor) or h_z != 0.0:
+            # Compute <psi|sum_i sigma_i^z|psi> via exact site env
+            L_env, log_L, R_env, log_R, norm_sq, log_Z = _sequential_envs(C)
+            sz = torch.tensor([[1.0, 0.0], [0.0, -1.0]], device=device, dtype=dtype)
+            sc = torch.exp((log_L[:-1] + log_R[1:] - log_Z).clamp(min=-60.0, max=60.0))
+            sz_vals = torch.einsum("sab,sadc,pd,sbpf,scf->s", L_env[:-1], C, sz, C.conj(), R_env[1:])
+            E_est = E_est + h_z * ((sz_vals * sc) / norm_sq).sum()
+        E = E_est.to(dtype=dtype)
+    else:
+        E = (energy if isinstance(energy, torch.Tensor) else torch.tensor(energy, device=device)).to(device=device, dtype=dtype)
+
+    W = build_xxz_mpo_tensors(q_t, L, energy=E, J=J, h_z=h_z, device=device, dtype=dtype)  # (L, 5, 2, 2, 5)
+    Dw = 5
+
+    # Clean, verified MPO norm-squared contraction (zero subscript ambiguity)
+    # State env: G[a, v, b, w] where a=ket_chi, v=ket_Dw, b=bra_chi, w=bra_Dw
+    G = torch.zeros((chi, Dw, chi, Dw), device=device, dtype=dtype)
+    G[0, 0, 0, 0] = 1.0
+    log_G = torch.zeros((), device=device, dtype=real_dtype)
+    for s in range(L):
+        Ws = W[s]  # (Dw_in, s_out, s_in, Dw_out)
+        Cs = C[s]  # (chi_in, s_in, chi_out)
+        # 1. Absorb ket MPS Cs: (a, v, b, w) x (a, d, A) -> (v, b, w, d, A)
+        t = torch.einsum("avbw,adA->vbwdA", G, Cs)
+        # 2. Absorb ket MPO Ws: (v, b, w, d, A) x (v, p, d, V) -> (b, w, A, p, V)
+        t = torch.einsum("vbwdA,vpdV->bwApV", t, Ws)
+        # 3. Absorb bra MPO Ws^*: (b, w, A, p, V) x (w, p, e, W) -> (b, A, V, e, W)
+        t = torch.einsum("bwApV,wpeW->bAVeW", t, Ws.conj())
+        # 4. Absorb bra MPS Cs^*: (b, A, V, e, W) x (b, e, B) -> (A, V, B, W)
+        G = torch.einsum("bAVeW,beB->AVBW", t, Cs.conj())
+        sc = G.abs().amax().clamp(min=1e-12)
+        G = G / sc
+        log_G = log_G + torch.log(sc)
+
+    res_num = G[0, Dw - 1, 0, Dw - 1].real
+
+    # Compute log-normalized ||psi||^2
+    N = torch.zeros((chi, chi), device=device, dtype=dtype)
+    N[0, 0] = 1.0
+    log_N = torch.zeros((), device=device, dtype=real_dtype)
+    for s in range(L):
+        Cs = C[s]
+        N = torch.einsum("ab,adA,bdB->AB", N, Cs, Cs.conj())
+        sc = N.abs().amax().clamp(min=1e-12)
+        N = N / sc
+        log_N = log_N + torch.log(sc)
+
+    norm_sq = N[0, 0].real.clamp(min=1e-24)
+    scale = torch.exp((log_G - log_N).clamp(min=-80.0, max=80.0))
+    residual = ((res_num / norm_sq) * scale).clamp(min=0.0)
+    return residual, E
+
+
 def compute_energy_and_variance(
     cores: Union[torch.Tensor, List[torch.Tensor]],
     h_bond: torch.Tensor,
@@ -571,6 +879,192 @@ def compute_energy_and_variance(
     return energy.real, var_sum
 
 
+def _safe_lam_inv(lam: torch.Tensor) -> torch.Tensor:
+    """Safely invert non-negative Vidal bond weights without blowing up zero-padded channels."""
+    tau = 1e-10 if lam.dtype == torch.float64 else 1e-6
+    return torch.where(lam > tau, 1.0 / lam.clamp(min=tau), torch.zeros_like(lam))
+
+
+def _analytic_cup_svd(cup: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Exact charge-preserving SVD of the anti-diagonal U_q(sl_2) cup tensor.
+
+    Avoids arbitrary unitary mixing of the degenerate `|0>` / `|1>` Schmidt vectors
+    at `|q| = 1` (including `q = 1` and the entire critical unit circle).
+    Returns `(U, S, Vh)` with `U @ diag(S) @ Vh == cup / ||cup||`.
+    """
+    c01 = cup[0, 1]
+    c10 = cup[1, 0]
+    a01 = c01.abs()
+    a10 = c10.abs()
+    nrm = torch.sqrt(a01 * a01 + a10 * a10).clamp(min=1e-12)
+    s0 = a01 / nrm
+    s1 = a10 / nrm
+    S = torch.stack([s0, s1])
+    u0 = c01 / a01.clamp(min=1e-12)
+    u1 = c10 / a10.clamp(min=1e-12)
+    zero = torch.zeros_like(u0)
+    one = torch.ones_like(u0)
+    U = torch.stack([torch.stack([u0, zero]), torch.stack([zero, u1])])
+    Vh = torch.stack([torch.stack([zero, one]), torch.stack([one, zero])])
+    return U, S, Vh
+
+
+def _sz_block_svd_batched(
+    mat: torch.Tensor,
+    q_left: torch.Tensor,
+    v_left: torch.Tensor,
+    q_right: torch.Tensor,
+    v_right: torch.Tensor,
+    chi: int,
+) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Batched S^z charge-sector block-diagonal SafeSVD for `(P, 2*chi, 2*chi)` bond matrices.
+
+    Conserves integer Cartan charge `2*m_z` (`|0> -> +1, |1> -> -1`) exactly across every
+    bond truncation, eliminates cross-sector singular-value degeneracies in backward, and
+    reduces SVD cost from `O((2*chi)^3)` to `sum_q O((2*chi_q)^3)`.
+    `q_left/right` and `v_left/right` are kept on CPU so sector discovery causes zero GPU syncs.
+    """
+    P = mat.shape[0]
+    device = mat.device
+    dtype = mat.dtype
+    real_dtype = mat.real.dtype if torch.is_complex(mat) else dtype
+
+    q_l_list = q_left.tolist()
+    v_l_list = v_left.tolist()
+    q_r_list = q_right.tolist()
+    v_r_list = v_right.tolist()
+
+    # Build row/col index lists per (bond, charge sector) on CPU
+    # mat row index: r = alpha * 2 + s1 -> charge = q_left[p, alpha] + (1 - 2*s1)
+    # mat col index: c = s2 * chi + beta -> charge = q_right[p, beta] - (1 - 2*s2)
+    row_by_p: List[dict[int, List[int]]] = []
+    col_by_p: List[dict[int, List[int]]] = []
+    active_charges: set[int] = set()
+    for p in range(P):
+        rb: dict[int, List[int]] = {}
+        cb: dict[int, List[int]] = {}
+        for alpha in range(chi):
+            if not v_l_list[p][alpha]:
+                continue
+            qa = q_l_list[p][alpha]
+            rb.setdefault(qa + 1, []).append(alpha * 2)
+            rb.setdefault(qa - 1, []).append(alpha * 2 + 1)
+        for beta in range(chi):
+            if not v_r_list[p][beta]:
+                continue
+            qb = q_r_list[p][beta]
+            cb.setdefault(qb - 1, []).append(beta)
+            cb.setdefault(qb + 1, []).append(chi + beta)
+        row_by_p.append(rb)
+        col_by_p.append(cb)
+        active_charges.update(set(rb.keys()) & set(cb.keys()))
+
+    charges = sorted(active_charges)
+    if not charges:
+        U_z = torch.zeros((P, 2 * chi, chi), device=device, dtype=dtype)
+        S_z = torch.zeros((P, chi), device=device, dtype=real_dtype)
+        Vh_z = torch.zeros((P, chi, 2 * chi), device=device, dtype=dtype)
+        q_z = torch.zeros((P, chi), dtype=torch.long)
+        v_z = torch.zeros((P, chi), dtype=torch.bool)
+        return U_z, S_z, Vh_z, q_z, v_z
+
+    p_idx = torch.arange(P, device=device)[:, None, None]
+    sector_data = []
+    s_all_parts: List[torch.Tensor] = []
+    valid_all_parts: List[torch.Tensor] = []
+    q_all_parts: List[torch.Tensor] = []
+    offset = 0
+
+    for q_val in charges:
+        rows_list = [row_by_p[p].get(q_val, []) for p in range(P)]
+        cols_list = [col_by_p[p].get(q_val, []) for p in range(P)]
+        r_max = max(len(r) for r in rows_list)
+        c_max = max(len(c) for c in cols_list)
+        k_q = min(r_max, c_max)
+        if k_q == 0:
+            continue
+
+        row_idx = torch.zeros((P, r_max), dtype=torch.long)
+        col_idx = torch.zeros((P, c_max), dtype=torch.long)
+        row_mask = torch.zeros((P, r_max), dtype=torch.bool)
+        col_mask = torch.zeros((P, c_max), dtype=torch.bool)
+        k_valid = torch.zeros((P, k_q), dtype=torch.bool)
+
+        for p in range(P):
+            rp = rows_list[p]
+            cp = cols_list[p]
+            nr, nc = len(rp), len(cp)
+            if nr > 0 and nc > 0:
+                row_idx[p, :nr] = torch.tensor(rp, dtype=torch.long)
+                col_idx[p, :nc] = torch.tensor(cp, dtype=torch.long)
+                row_mask[p, :nr] = True
+                col_mask[p, :nc] = True
+                k_valid[p, : min(nr, nc)] = True
+
+        r_d = row_idx.to(device)
+        c_d = col_idx.to(device)
+        rm_d = row_mask.to(device)
+        cm_d = col_mask.to(device)
+
+        M_q = mat[p_idx, r_d[:, :, None], c_d[:, None, :]]
+        M_q = M_q * (rm_d[:, :, None] & cm_d[:, None, :]).to(dtype)
+
+        U_q, S_q, Vh_q = safe_svd(M_q)  # (P, r_max, k_q), (P, k_q), (P, k_q, c_max)
+
+        s_all_parts.append(S_q)
+        valid_all_parts.append(k_valid)
+        q_all_parts.append(torch.full((P, k_q), q_val, dtype=torch.long))
+        sector_data.append((offset, k_q, r_max, c_max, U_q, Vh_q, r_d, c_d, rm_d, cm_d))
+        offset += k_q
+
+    S_all = torch.cat(s_all_parts, dim=1)  # (P, K_tot)
+    valid_all_cpu = torch.cat(valid_all_parts, dim=1)  # (P, K_tot)
+    q_all_cpu = torch.cat(q_all_parts, dim=1)  # (P, K_tot)
+    K_tot = S_all.shape[1]
+    K_sel = min(chi, K_tot)
+
+    valid_all_d = valid_all_cpu.to(device)
+    score = torch.where(valid_all_d, S_all.detach(), torch.full_like(S_all.detach(), -1.0))
+    top_idx_d = torch.topk(score, k=K_sel, dim=1, largest=True, sorted=True).indices  # (P, K_sel)
+    top_idx_cpu = top_idx_d.cpu()
+
+    top_valid_cpu = torch.gather(valid_all_cpu, dim=1, index=top_idx_cpu)
+    top_q_cpu = torch.gather(q_all_cpu, dim=1, index=top_idx_cpu)
+    top_valid_d = top_valid_cpu.to(device)
+    S_sel = torch.gather(S_all, dim=1, index=top_idx_d) * top_valid_d.to(real_dtype)
+
+    U_acc = torch.zeros((P, 2 * chi, K_sel), device=device, dtype=dtype)
+    Vh_acc = torch.zeros((P, K_sel, 2 * chi), device=device, dtype=dtype)
+
+    for off, k_q, r_max, c_max, U_q, Vh_q, r_d, c_d, rm_d, cm_d in sector_data:
+        sel_mask = top_valid_cpu & (top_idx_cpu >= off) & (top_idx_cpu < off + k_q)
+        if not sel_mask.any():
+            continue
+        local_j = (top_idx_cpu - off).clamp(0, k_q - 1).to(device)
+        sel_m = sel_mask.to(device).to(dtype)
+
+        lj_u = local_j[:, None, :].expand(P, r_max, K_sel)
+        U_sel = torch.gather(U_q, dim=2, index=lj_u) * sel_m[:, None, :] * rm_d[:, :, None].to(dtype)
+        U_acc = U_acc.scatter_add(1, r_d[:, :, None].expand(P, r_max, K_sel), U_sel)
+
+        lj_v = local_j[:, :, None].expand(P, K_sel, c_max)
+        Vh_sel = torch.gather(Vh_q, dim=1, index=lj_v) * sel_m[:, :, None] * cm_d[:, None, :].to(dtype)
+        Vh_acc = Vh_acc.scatter_add(2, c_d[:, None, :].expand(P, K_sel, c_max), Vh_sel)
+
+    if K_sel < chi:
+        pad = chi - K_sel
+        U_k = F.pad(U_acc, (0, pad))
+        S_k = F.pad(S_sel, (0, pad))
+        Vh_k = F.pad(Vh_acc, (0, 0, 0, pad))
+        q_mid_new = F.pad(top_q_cpu, (0, pad), value=0)
+        v_mid_new = F.pad(top_valid_cpu, (0, pad), value=False)
+    else:
+        U_k, S_k, Vh_k = U_acc, S_sel, Vh_acc
+        q_mid_new, v_mid_new = top_q_cpu, top_valid_cpu
+
+    return U_k, S_k, Vh_k, q_mid_new, v_mid_new
+
+
 class MPSQuantumPlanarVQE(nn.Module):
     """Vectorized brickwork dimer-cup MPS ansatz using batched `safe_svd` for GPU & TPU.
 
@@ -578,6 +1072,14 @@ class MPSQuantumPlanarVQE(nn.Module):
     Each brickwork layer applies ALL `L // 2` even bonds in ONE batched contraction + ONE
     batched `safe_svd`, then ALL `L // 2 - 1` odd bonds in ONE batched contraction + ONE
     batched `safe_svd` — zero Python loops over `L`.
+
+    Optional Track 2 scaling modes:
+      - `canonical_mode="vidal"`: Vidal Gamma-Lambda (Simple Update) form storing bond
+        singular values `lam: (L+1, chi)` to weight exterior entanglement environments during
+        parallel even/odd SVD truncation (exact local canonical environment).
+      - `svd_mode="sz_block"`: Exact `S^z` Cartan charge-sector block-diagonal SafeSVD,
+        preserving integer `2*m_z` symmetry across every truncation and reducing SVD cost
+        from `O((2*chi)^3)` to `sum_q O((2*chi_q)^3)`.
     """
 
     def __init__(
@@ -590,6 +1092,8 @@ class MPSQuantumPlanarVQE(nn.Module):
         q_mode: str = "complex",
         learn_q: bool = True,
         gate_mode: str = "linear",
+        canonical_mode: str = "symmetric",
+        svd_mode: str = "dense",
         dtype: torch.dtype = torch.float32,
     ) -> None:
         super().__init__()
@@ -599,11 +1103,17 @@ class MPSQuantumPlanarVQE(nn.Module):
             raise ValueError(f"MPSQuantumPlanarVQE requires max_bond_dim >= 2, got {max_bond_dim}.")
         if gate_mode not in ("linear", "unitary"):
             raise ValueError(f"gate_mode must be 'linear' or 'unitary', got {gate_mode!r}.")
+        if canonical_mode not in ("symmetric", "vidal"):
+            raise ValueError(f"canonical_mode must be 'symmetric' or 'vidal', got {canonical_mode!r}.")
+        if svd_mode not in ("dense", "sz_block"):
+            raise ValueError(f"svd_mode must be 'dense' or 'sz_block', got {svd_mode!r}.")
         self.L = L
         self.depth = depth
         self.max_bond_dim = max_bond_dim
         self.q_mode = q_mode
         self.gate_mode = gate_mode
+        self.canonical_mode = canonical_mode
+        self.svd_mode = svd_mode
 
         log_r_t = torch.tensor(math.log(q_init_r), dtype=dtype)
         gamma_t = torch.tensor(q_init_gamma, dtype=dtype)
@@ -635,11 +1145,27 @@ class MPSQuantumPlanarVQE(nn.Module):
             return torch.exp(self.log_r)
         return torch.exp(torch.complex(self.log_r, self.gamma))
 
+    def _init_dimer_charges(self) -> Tuple[torch.Tensor, torch.Tensor]:
+        """Return initial CPU `(bond_q, bond_valid)` of shape `(L+1, chi)` for dimer-cup state."""
+        chi = self.max_bond_dim
+        bond_q = torch.zeros((self.L + 1, chi), dtype=torch.long)
+        bond_valid = torch.zeros((self.L + 1, chi), dtype=torch.bool)
+        # Even bonds (0, 2, ..., L): product bond between dimers, single active q=0 state
+        bond_valid[0::2, 0] = True
+        # Odd bonds (1, 3, ..., L-1): intra-dimer bond from analytic cup SVD, charges (+1, -1)
+        bond_q[1::2, 0] = 1
+        bond_q[1::2, 1] = -1
+        bond_valid[1::2, :2] = True
+        return bond_q, bond_valid
+
     def _init_dimer_cores(self, cup: torch.Tensor) -> torch.Tensor:
         """Create static-shape `(L, chi, 2, chi)` normalized dimerized cup product state."""
         chi = self.max_bond_dim
-        cup_n = cup / cup.norm()
-        U, S, Vh = safe_svd(cup_n)  # (2, 2), (2,), (2, 2)
+        if self.svd_mode == "sz_block" or self.canonical_mode == "vidal":
+            U, S, Vh = _analytic_cup_svd(cup)
+        else:
+            cup_n = cup / cup.norm()
+            U, S, Vh = safe_svd(cup_n)  # (2, 2), (2,), (2, 2)
         sqrt_s = torch.sqrt(S.clamp(min=1e-12)).to(U.dtype)
         A0 = (U * sqrt_s.unsqueeze(0)).reshape(1, 2, 2)
         B0 = (sqrt_s.unsqueeze(1) * Vh).reshape(2, 2, 1)
@@ -648,6 +1174,24 @@ class MPSQuantumPlanarVQE(nn.Module):
         pair = torch.stack([A_pad, B_pad], dim=0)  # (2, chi, 2, chi)
         return pair.repeat(self.L // 2, 1, 1, 1)  # (L, chi, 2, chi)
 
+    def _init_vidal_state(self, cup: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor]:
+        """Create Vidal `(gammas, lam)` for the normalized dimerized cup product state.
+
+        Satisfies `lam[j] * gamma[j] * lam[j+1] * gamma[j+1] * lam[j+2] == cup / ||cup||`
+        exactly with both left- and right-canonical conditions holding at depth 0.
+        """
+        chi = self.max_bond_dim
+        U, S, Vh = _analytic_cup_svd(cup)
+        real_dtype = S.dtype
+        G_L = F.pad(U.reshape(1, 2, 2), (0, chi - 2, 0, 0, 0, chi - 1))  # (chi, 2, chi)
+        G_R = F.pad(Vh.reshape(2, 2, 1), (0, chi - 1, 0, 0, 0, chi - 2))  # (chi, 2, chi)
+        gammas = torch.stack([G_L, G_R], dim=0).repeat(self.L // 2, 1, 1, 1)  # (L, chi, 2, chi)
+
+        lam = torch.zeros((self.L + 1, chi), device=cup.device, dtype=real_dtype)
+        lam[0::2, 0] = 1.0
+        lam[1::2, :2] = S.unsqueeze(0)
+        return gammas, lam
+
     def _apply_batched_pairs(
         self,
         pairs: torch.Tensor,
@@ -655,16 +1199,33 @@ class MPSQuantumPlanarVQE(nn.Module):
         c_tl: torch.Tensor,
         cap: torch.Tensor,
         cup: torch.Tensor,
-    ) -> torch.Tensor:
+        lam_L: torch.Tensor | None = None,
+        lam_M: torch.Tensor | None = None,
+        lam_R: torch.Tensor | None = None,
+        q_L: torch.Tensor | None = None,
+        v_L: torch.Tensor | None = None,
+        q_R: torch.Tensor | None = None,
+        v_R: torch.Tensor | None = None,
+    ) -> Tuple[torch.Tensor, torch.Tensor | None, torch.Tensor | None, torch.Tensor | None]:
         """Apply disjoint rank-1 Temperley-Lieb gates `(c_id * I + c_tl * |cup><cap|)` in ONE batched SVD.
 
-        Exploits the rank-1 structure `U_TL = |cup><cap|` (4*chi^2 MACs instead of 16*chi^2).
+        Exploits the rank-1 structure `U_TL = |cup><cap|` (`4*chi^2` MACs instead of `16*chi^2`).
+        Supports both symmetric split and Vidal Gamma-Lambda Simple Update (`lam_L, lam_M, lam_R`),
+        and both dense `safe_svd` and exact `S^z` block-diagonal SVD (`q_L, v_L, q_R, v_R`).
         """
         P, _, chi, _, _ = pairs.shape
         A = pairs[:, 0]  # (P, chi, 2, chi)
         B = pairs[:, 1]  # (P, chi, 2, chi)
+        use_vidal = lam_L is not None
 
-        theta = torch.einsum("padc,pces->pades", A, B)  # (P, chi, 2, 2, chi)
+        if use_vidal:
+            # Weight by full canonical environment: lam_L * Gamma_L * lam_M * Gamma_R * lam_R
+            A_w = A * lam_L.to(A.dtype)[:, :, None, None] * lam_M.to(A.dtype)[:, None, None, :]
+            B_w = B * lam_R.to(B.dtype)[:, None, None, :]
+            theta = torch.einsum("padc,pces->pades", A_w, B_w)
+        else:
+            theta = torch.einsum("padc,pces->pades", A, B)  # (P, chi, 2, 2, chi)
+
         if torch.is_complex(c_tl) and not torch.is_complex(theta):
             theta = theta.to(c_tl.dtype)
             cap = cap.to(c_tl.dtype)
@@ -676,25 +1237,51 @@ class MPSQuantumPlanarVQE(nn.Module):
         )
         mat = theta.reshape(P, chi * 2, 2 * chi)
 
-        U, S, Vh = safe_svd(mat)
-        U_k = U[:, :, :chi]  # (P, 2*chi, chi)
-        S_k = S[:, :chi]  # (P, chi)
-        Vh_k = Vh[:, :chi, :]  # (P, chi, 2*chi)
+        if self.svd_mode == "sz_block":
+            U_k, S_k, Vh_k, q_mid_new, v_mid_new = _sz_block_svd_batched(
+                mat, q_L, v_L, q_R, v_R, chi
+            )
+        else:
+            U, S, Vh = safe_svd(mat)
+            U_k = U[:, :, :chi]  # (P, 2*chi, chi)
+            S_k = S[:, :chi]  # (P, chi)
+            Vh_k = Vh[:, :chi, :]  # (P, chi, 2*chi)
+            q_mid_new, v_mid_new = None, None
 
         S_k = S_k / S_k.norm(dim=-1, keepdim=True).clamp(min=1e-12)
-        sqrt_s = torch.sqrt(S_k.clamp(min=1e-12)).to(U_k.dtype)
 
+        if use_vidal:
+            inv_L = _safe_lam_inv(lam_L).to(U_k.dtype)
+            inv_R = _safe_lam_inv(lam_R).to(Vh_k.dtype)
+            A_new = U_k.reshape(P, chi, 2, chi) * inv_L[:, :, None, None]
+            B_new = Vh_k.reshape(P, chi, 2, chi) * inv_R[:, None, None, :]
+            return torch.stack([A_new, B_new], dim=1), S_k, q_mid_new, v_mid_new
+
+        sqrt_s = torch.sqrt(S_k.clamp(min=1e-12)).to(U_k.dtype)
         A_new = (U_k * sqrt_s.unsqueeze(1)).reshape(P, chi, 2, chi)
         B_new = (sqrt_s.unsqueeze(2) * Vh_k).reshape(P, chi, 2, chi)
-        return torch.stack([A_new, B_new], dim=1)  # (P, 2, chi, 2, chi)
+        return torch.stack([A_new, B_new], dim=1), None, q_mid_new, v_mid_new
 
     def forward_cores(self) -> torch.Tensor:
         """Return contiguous static-shape MPS tensor `(L, chi, 2, chi)`."""
         q, cap, cup, _, _ = build_uq_sl2_primitives(
             self.log_r, self.gamma, use_complex=(self.q_mode != "real")
         )
-        cores = self._init_dimer_cores(cup)  # (L, chi, 2, chi)
         chi = self.max_bond_dim
+        use_vidal = self.canonical_mode == "vidal"
+        use_sz = self.svd_mode == "sz_block"
+
+        if use_vidal:
+            cores, lam = self._init_vidal_state(cup)
+        else:
+            cores = self._init_dimer_cores(cup)  # (L, chi, 2, chi)
+            lam = None
+
+        if use_sz:
+            bond_q, bond_valid = self._init_dimer_charges()
+        else:
+            bond_q, bond_valid = None, None
+
         if self.gate_mode == "unitary":
             c_dtype = torch.complex128 if self.theta.dtype == torch.float64 else torch.complex64
             cores = cores.to(c_dtype)
@@ -713,8 +1300,28 @@ class MPSQuantumPlanarVQE(nn.Module):
 
             # Even bonds: (0,1), (2,3), ..., (L-2, L-1) in ONE batched SVD
             even_pairs = cores.reshape(self.L // 2, 2, chi, 2, chi)
-            even_updated = self._apply_batched_pairs(even_pairs, c_id_even, c_tl_even, cap, cup)
+            even_updated, s_even, q_even, v_even = self._apply_batched_pairs(
+                even_pairs,
+                c_id_even,
+                c_tl_even,
+                cap,
+                cup,
+                lam_L=lam[0 : self.L : 2] if use_vidal else None,
+                lam_M=lam[1 : self.L : 2] if use_vidal else None,
+                lam_R=lam[2 : self.L + 1 : 2] if use_vidal else None,
+                q_L=bond_q[0 : self.L : 2] if use_sz else None,
+                v_L=bond_valid[0 : self.L : 2] if use_sz else None,
+                q_R=bond_q[2 : self.L + 1 : 2] if use_sz else None,
+                v_R=bond_valid[2 : self.L + 1 : 2] if use_sz else None,
+            )
             cores = even_updated.reshape(self.L, chi, 2, chi)
+            if use_vidal:
+                lam_new = lam.clone()
+                lam_new[1 : self.L : 2] = s_even
+                lam = lam_new
+            if use_sz:
+                bond_q[1 : self.L : 2] = q_even
+                bond_valid[1 : self.L : 2] = v_even
 
             # Odd bonds: (1,2), (3,4), ..., (L-3, L-2) in ONE batched SVD
             if self.L > 2:
@@ -725,11 +1332,36 @@ class MPSQuantumPlanarVQE(nn.Module):
                     c_id_odd = self.alpha[d, 1::2]
                     c_tl_odd = self.beta[d, 1::2]
                 odd_pairs = cores[1:-1].reshape(self.L // 2 - 1, 2, chi, 2, chi)
-                odd_updated = self._apply_batched_pairs(odd_pairs, c_id_odd, c_tl_odd, cap, cup)
+                odd_updated, s_odd, q_odd, v_odd = self._apply_batched_pairs(
+                    odd_pairs,
+                    c_id_odd,
+                    c_tl_odd,
+                    cap,
+                    cup,
+                    lam_L=lam[1 : self.L - 1 : 2] if use_vidal else None,
+                    lam_M=lam[2 : self.L - 1 : 2] if use_vidal else None,
+                    lam_R=lam[3 : self.L : 2] if use_vidal else None,
+                    q_L=bond_q[1 : self.L - 1 : 2] if use_sz else None,
+                    v_L=bond_valid[1 : self.L - 1 : 2] if use_sz else None,
+                    q_R=bond_q[3 : self.L : 2] if use_sz else None,
+                    v_R=bond_valid[3 : self.L : 2] if use_sz else None,
+                )
                 cores = torch.cat(
                     [cores[:1], odd_updated.reshape(self.L - 2, chi, 2, chi), cores[-1:]],
                     dim=0,
                 )
+                if use_vidal:
+                    lam_new = lam.clone()
+                    lam_new[2 : self.L - 1 : 2] = s_odd
+                    lam = lam_new
+                if use_sz:
+                    bond_q[2 : self.L - 1 : 2] = q_odd
+                    bond_valid[2 : self.L - 1 : 2] = v_odd
+
+        if use_vidal:
+            # Absorb sqrt(lam) symmetrically so cores match standard (L, chi, 2, chi) interface
+            sqrt_lam = torch.sqrt(lam.clamp(min=0.0)).to(cores.dtype)
+            cores = cores * sqrt_lam[:-1, :, None, None] * sqrt_lam[1:, None, None, :]
         return cores
 
     def energy(
@@ -743,3 +1375,30 @@ class MPSQuantumPlanarVQE(nn.Module):
         if h_bond is None:
             h_bond = build_pauli_xxz_bond(self.q, J=J, device=cores.device)
         return compute_energy_and_variance(cores, h_bond, env_mode=env_mode)
+
+    def residual_energy(
+        self,
+        q: torch.Tensor | complex | float | None = None,
+        energy: torch.Tensor | complex | float | None = None,
+        J: float = 1.0,
+        h_z: float = 0.0,
+        env_mode: str = "auto",
+    ) -> Tuple[torch.Tensor, torch.Tensor]:
+        """Compute exact MPO eigenvalue-variance residual `||(H(q) - E)|psi>||^2 / ||psi||^2`."""
+        cores = self.forward_cores()
+        q_target = self.q if q is None else q
+        return compute_mps_eigenvalue_residual(cores, q_target, energy=energy, J=J, h_z=h_z, env_mode=env_mode)
+
+    def biorthogonal_energy(
+        self,
+        left_vqe: "MPSQuantumPlanarVQE",
+        h_bond: torch.Tensor | None = None,
+        J: float = 1.0,
+        env_mode: str = "auto",
+    ) -> Tuple[torch.Tensor, torch.Tensor]:
+        """Compute `<psi_L|H|psi_R> / <psi_L|psi_R>` and overlap ratio for non-Hermitian VQE."""
+        cores_R = self.forward_cores()
+        cores_L = left_vqe.forward_cores()
+        if h_bond is None:
+            h_bond = build_pauli_xxz_bond(self.q, J=J, device=cores_R.device)
+        return compute_biorthogonal_expectation(cores_L, cores_R, h_bond, env_mode=env_mode)

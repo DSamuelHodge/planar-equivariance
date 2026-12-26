@@ -19,12 +19,24 @@ as a continuous, differentiable parameter inside the categorical primitives (`ca
 
 ## Core Components
 
-- **`build_uq_sl2_primitives(log_r, gamma, use_complex=...)`**: Constructs $$(q, \text{cap}, \text{cup}, \check{R}, \check{R}^{-1})$$ with zero host-device `.item()` syncs for GPU & TPU/XLA compatibility.
+- **`build_uq_sl2_primitives(log_r, gamma, use_complex=...)`**: Constructs $$(q, \text{cap}, \text{cup}, \check{R}, \check{R}^{-1})$$ with zero host-device `.item()` syncs for GPU & TPU/XLA compatibility. Explicitly, the invariant bilinear pairings are:
+
+$$
+\text{cap} = \begin{pmatrix} 0 & q^{1/2} \\ -q^{-1/2} & 0 \end{pmatrix} = -\text{cup}^T, \qquad
+\text{cup} = \begin{pmatrix} 0 & -q^{1/2} \\ q^{-1/2} & 0 \end{pmatrix}
+$$
+
+  *(Note: `cap` is the bilinear transpose $$-\text{cup}^T$$, **not** the Hermitian conjugate $$\text{cup}^\dagger$$, so that $$\text{cap} \circ \text{cup} = -(q + q^{-1})$$ and both snake identities equal $$+I_2$$ holomorphically for all $$q \in \mathbb{C}^\times$$.)*
 - **`QuantumPlanarLinear` & `QuantumPlanarNet`**: Braided-planar $$U_q(\mathfrak{sl}_2)$$ Hopf-equivariant layers (`4 -> 2`, `2 -> 2`) sharing one differentiable $$(\log r, \gamma)$$ pair across arbitrary depth.
 - **`QuantumPlanarXXZ`**: Learns $$L$$-site Pasquier–Saleur XXZ Hamiltonians, recovering hidden anisotropy $$\Delta$$ under 10–40 dB noise, from distant initializations, and jointly with unknown couplings $$(J, h_z)$$.
+- **`compute_biorthogonal_expectation` & `compute_mps_eigenvalue_residual`**:
+  - Supports **separate Hermitian vs. non-Hermitian VQE** objectives: standard Rayleigh–Ritz for real gapped $$q$$ ($$|\Delta| \ge 1$$), and both biorthogonal Rayleigh quotients ($$\langle \psi_L | H | \psi_R \rangle / \langle \psi_L | \psi_R \rangle$$) and exact bond-dimension-5 MPO eigenvalue-variance residuals ($$\|(H(q) - E)|\psi\rangle\|^2 / \|\psi\|^2$$) for critical unit-circle $$q = e^{i\gamma}$$ ($$\mathcal{PT}$$-symmetric non-Hermitian regime) at arbitrary chain length $$L$$.
+  - Recovers hidden $$(\log r, \gamma)$$ to $$< 10^{-8}$$ from a **single ground state** $$|\psi_0\rangle$$ (zero $$H\psi$$ action labels) across gapped, isotropic, and critical regimes (including the sign of $$\gamma$$).
+- **Scope Boundary:** `planar_eq.quantum` targets the $$n=2$$ Temperley–Lieb / Kauffman-bracket sector ($$U_q(\mathfrak{sl}_2)$$), where Laurent-polynomial primitives avoid $$1/(q - q^{-1})$$ poles and bound basis dimension by Catalan numbers $$C_{(k+l)/2}$$. Higher-rank BMW / $$q$$-Hecke extensions remain future work.
 - **`MPSQuantumPlanarVQE` & `safe_svd`**:
   - Stores the open-boundary MPS as a single static-shape `(L, chi, 2, chi)` tensor.
   - Supports both linear Temperley–Lieb gates (`gate_mode="linear"`) and **strictly unitary $$U_q(\mathfrak{su}(2))$$-equivariant projector gates** (`gate_mode="unitary"`, $$U(\theta) = e^{-i\theta P_0} = I + \frac{e^{-i\theta}-1}{d} U_{\text{TL}}$$ for real $$q > 0$$), applied via their rank-1 structure in $$4\chi^2$$ MACs.
   - Applies all `L // 2` even bonds in **one batched SVD** and all `L // 2 - 1` odd bonds in **one batched SVD** (zero Python loops over $$L$$).
+  - Optional Track 2 scaling modes: `canonical_mode="vidal"` (Vidal $$\Gamma\Lambda$$ Simple Update for improved parallel truncation accuracy under `gate_mode="unitary"`) and `svd_mode="sz_block"` (exact integer $$S^z$$ Cartan charge-sector block-diagonal SVD with analytic cup initialization and CPU-side sector metadata).
   - Auto-dispatches environment contractions by bond dimension: **fused Left+Right Kogge–Stone** (`_parallel_scan_both`) for $$\chi \le 8$$, **Hybrid Blocked Parallel Scan** (`_hybrid_blocked_envs`, $$O(\chi^5)$$ chunk build + parallel scan over $$L/B$$ chunks) for $$9 \le \chi \le 16$$, and normalized $$O(L \chi^3)$$ for $$\chi > 16$$.
-  - Stabilizes degenerate singular-value gradients via Lorentzian broadening (Liao et al. 2019) + complex SVD adjoints (Wan & Zhang 2019).
+  - Stabilizes degenerate singular-value gradients via Lorentzian broadening (Liao et al. 2019) and exact complex SVD adjoints including the diagonal phase term $$\frac{1}{4}\operatorname{diag}((a_U - a_V) S_{\text{inv}})$$ (Wan & Zhang 2019).

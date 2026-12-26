@@ -24,7 +24,11 @@ from planar_eq.quantum.xxz import (
     SafeSVD,
     apply_xxz_matrix_free,
     build_pauli_xxz_bond,
+    build_xxz_mpo_tensors,
+    compute_biorthogonal_expectation,
+    compute_eigenvalue_residual,
     compute_energy_and_variance,
+    compute_mps_eigenvalue_residual,
     safe_svd,
 )
 
@@ -47,7 +51,11 @@ __all__ = [
     "build_pauli_xxz_bond",
     "build_uq_sl2_coproducts",
     "build_uq_sl2_primitives",
+    "build_xxz_mpo_tensors",
+    "compute_biorthogonal_expectation",
+    "compute_eigenvalue_residual",
     "compute_energy_and_variance",
+    "compute_mps_eigenvalue_residual",
     "quantum_planar_mult",
     "safe_svd",
 ]

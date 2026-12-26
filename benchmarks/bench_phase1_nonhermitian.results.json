@@ -1,0 +1,177 @@
+{
+  "device": "cpu",
+  "torch": "2.16.0+cpu",
+  "ground_state_recovery": [
+    {
+      "case": "Gapped   (q=2.0, D=1.25)",
+      "err_log_r": 2.463209636260899e-09,
+      "err_gamma": 0.0,
+      "residual": 1.7953966894161168e-17,
+      "pass": true
+    },
+    {
+      "case": "Gapped   (q=3.3, D=1.80)",
+      "err_log_r": 2.1878932665586603e-08,
+      "err_gamma": 0.0,
+      "residual": 1.5527441946035302e-16,
+      "pass": true
+    },
+    {
+      "case": "Isotropic(q=1.0, D=1.00)",
+      "err_log_r": 5.432652611010559e-10,
+      "err_gamma": 1.3658510864225806e-11,
+      "residual": 3.7325161598116105e-18,
+      "pass": true
+    },
+    {
+      "case": "Critical (pi/3,  D=0.50)",
+      "err_log_r": 0.0,
+      "err_gamma": 9.52286582922568e-09,
+      "residual": 9.470841711132327e-17,
+      "pass": true
+    },
+    {
+      "case": "Critical (pi/2,  D=0.00)",
+      "err_log_r": 0.0,
+      "err_gamma": 1.6721602547065118e-08,
+      "residual": 1.380962044699612e-16,
+      "pass": true
+    },
+    {
+      "case": "Critical (2pi/3, D=-0.5)",
+      "err_log_r": 0.0,
+      "err_gamma": 4.94631624547992e-09,
+      "residual": 1.644036883261294e-16,
+      "pass": true
+    },
+    {
+      "case": "Critical (-pi/3, D=0.50)",
+      "err_log_r": 0.0,
+      "err_gamma": 8.494966285965688e-09,
+      "residual": 2.1792084056086834e-16,
+      "pass": true
+    }
+  ],
+  "vqe_comparison": [
+    {
+      "regime": "gapped_hermitian",
+      "E0_exact": -5.637458608817684,
+      "E_vqe": -5.637457855975316,
+      "err": 7.528423680014384e-07
+    },
+    {
+      "regime": "critical_residual",
+      "E0_exact": -3.0000000224352865,
+      "E_vqe": -3.024195237988951,
+      "residual": 0.0005965053951609772
+    }
+  ],
+  "mps_L128_scaling": [
+    {
+      "L": 32,
+      "kogge_stone": 27.51939999870956,
+      "hybrid": 27.843499983039994,
+      "sequential": 51.10986666598668,
+      "ks_over_seq": 1.857230414485175,
+      "any_nan": false
+    },
+    {
+      "L": 64,
+      "kogge_stone": 50.31446666301539,
+      "hybrid": 36.71856666915119,
+      "sequential": 113.75879996921867,
+      "ks_over_seq": 2.2609560930283945,
+      "any_nan": false
+    },
+    {
+      "L": 128,
+      "kogge_stone": 126.22083331613491,
+      "hybrid": 54.79823336160431,
+      "sequential": 191.612633333231,
+      "ks_over_seq": 1.5180745388783374,
+      "any_nan": false
+    }
+  ],
+  "q_to_1_grad_stability": [
+    {
+      "gamma": 0.1,
+      "gamma_grad_abs": 0.19396068954516416,
+      "max_grad": 1.2362087509320319,
+      "all_finite": true
+    },
+    {
+      "gamma": 0.01,
+      "gamma_grad_abs": 0.027143100857553698,
+      "max_grad": 1.222787226358172,
+      "all_finite": true
+    },
+    {
+      "gamma": 0.001,
+      "gamma_grad_abs": 0.002765042298156421,
+      "max_grad": 1.2226545958225803,
+      "all_finite": true
+    },
+    {
+      "gamma": 0.0001,
+      "gamma_grad_abs": 0.00027649729649722993,
+      "max_grad": 1.2226532517246036,
+      "all_finite": true
+    },
+    {
+      "gamma": 0.0,
+      "gamma_grad_abs": 0.0,
+      "max_grad": 1.2226532381498014,
+      "all_finite": true
+    }
+  ],
+  "root_of_unity_jordan": [
+    {
+      "angle": "pi/2 (m=2, d=0)",
+      "gamma": 1.5707963267948966,
+      "cond_V": 816542766.248468,
+      "err_unclipped": 1.1220183182558685e-07,
+      "err_clipped": 1.1220183182558685e-07,
+      "max_grad": 0.3856173299691031
+    },
+    {
+      "angle": "pi/3 (m=3, d=-1)",
+      "gamma": 1.0471975511965976,
+      "cond_V": 150534367.2918756,
+      "err_unclipped": 4.295876119275732e-07,
+      "err_clipped": 4.295876119275732e-07,
+      "max_grad": 0.2960206780074798
+    },
+    {
+      "angle": "pi/4 (m=4)",
+      "gamma": 0.7853981633974483,
+      "cond_V": 164902636.08457512,
+      "err_unclipped": 1.902499132677704e-07,
+      "err_clipped": 1.902499132677704e-07,
+      "max_grad": 0.3066809696534654
+    },
+    {
+      "angle": "pi/5 (m=5)",
+      "gamma": 0.6283185307179586,
+      "cond_V": 16.236127679017784,
+      "err_unclipped": 1.7254117123943757e-07,
+      "err_clipped": 1.7254117123943757e-07,
+      "max_grad": 0.32934449454587067
+    },
+    {
+      "angle": "pi/6 (m=6)",
+      "gamma": 0.5235987755982988,
+      "cond_V": 9.238613315432412,
+      "err_unclipped": 4.653174279223293e-08,
+      "err_clipped": 4.653174279223293e-08,
+      "max_grad": 0.348722646801014
+    },
+    {
+      "angle": "generic (1.0)",
+      "gamma": 1.0,
+      "cond_V": 108.80372260730626,
+      "err_unclipped": 2.6671799369104576e-07,
+      "err_clipped": 2.6671799369104576e-07,
+      "max_grad": 0.29495908132970006
+    }
+  ]
+}

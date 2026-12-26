@@ -1,9 +1,9 @@
 ---
-title: Technical Report (v0.1.0)
+title: Technical Report (v0.2.0)
 description: Matrix-Free Cartesian Equivariance Across O(n), SO(n), Sp(n), S_n and Differentiable Complex-q U_q(sl_2) Symmetry Discovery.
 ---
 
-**Version:** `v0.1.0` Technical Report  
+**Version:** `v0.2.0` Technical Report  
 **Repository:** [github.com/DSamuelHodge/planar-equivariance](https://github.com/DSamuelHodge/planar-equivariance)
 
 ---
@@ -23,7 +23,7 @@ To state our contributions cleanly without overclaiming:
 - **Inherited classical theory:** The spanning sets (Brauer, Brauer–Grood, and partition algebras) and the $$\sigma_{\text{in}} \to \text{planar\_mult} \to \sigma_{\text{out}}$$ factorization are due to Pearce-Crump (2023) and Pearce-Crump & Knottenbelt (2024).
 - **Distinction from Pearce-Crump (ICML 2025, CMQG-ENN):** Pearce-Crump (arXiv:2311.06358) uses Woronowicz’s Tannaka–Krein duality to characterize fixed equivariant linear layers for *easy* compact matrix quantum groups governed by unweighted set-partition categories ($$O_n^+, S_n^+, H_n^+, B_n^+$$). Our `planar_eq.quantum` operates in a distinct algebraic setting—the **Drinfeld–Jimbo / Pasquier–Saleur $$U_q(\mathfrak{sl}_2)$$ braided ribbon (Temperley–Lieb) category**—and treats $$q = e^{\log r + i\gamma}$$ as a **differentiable, learnable parameter**.
 - **Distinction from classical symmetry discovery:** Frameworks such as Augerino (Benton et al., 2020) and LieGAN (Yang et al., 2023) learn classical Lie-group or affine symmetries via augmentation distributions or adversarial generators. Here, gradient descent directly optimizes a non-commutative quantum-group deformation parameter $$q$$ inside categorical primitives.
-- **Lineage of `SafeSVD`:** Our degenerate-spectrum SVD stabilization is not a new mathematical method; it is a batched, zero-in-place (GPU & TPU/XLA-safe) PyTorch implementation of **Liao et al. (PRX 2019)** Lorentzian broadening ($$1/x \to x / (x^2 + \epsilon)$$) combined with **Wan & Zhang (2019)** complex SVD adjoints (omitting the diagonal phase-gauge term, which is exact for all gauge-invariant losses such as energies, variances, and $$|\cdot|^2$$ norms).
+- **Lineage of `SafeSVD`:** Our degenerate-spectrum SVD stabilization is not a new mathematical method; it is a batched, zero-in-place (GPU & TPU/XLA-safe) PyTorch implementation of **Liao et al. (PRX 2019)** Lorentzian broadening ($$1/x \to x / (x^2 + \epsilon)$$) combined with **Wan & Zhang (2019)** complex SVD adjoints (including the complex diagonal phase-gauge term, verified by `torch.autograd.gradcheck` on truncated complex SVD).
 
 **Our core contributions are:**
 1. **Production-grade matrix-free Cartesian engine** across $$O(n)$$, $$SO(n)$$, $$Sp(n)$$, and $$S_n$$ with automatic finite-$$n$$ syzygy pruning, sparse $$n!$$-term Levi-Civita contraction, and `.pt2`/ONNX export.
@@ -92,7 +92,8 @@ Full tables and reproduction commands are maintained in `BENCHMARKS.md`. Key hig
 ## 4. Honest Limitations & `v0.2.0` Roadmap
 
 1. **Theoretical characterization of Cartesian Brauer-quotient advantage (PR #2):** With symmetry-restricted Brauer-quotient pruning, Cartesian STF idempotents, and intensive $$1/V$$ pooling now outperforming spherical `e3nn` on both real datasets, the next priority is formalizing the theoretical basis (basis conditioning, gradient orthogonality, and avoidance of Clebsch–Gordan rank-4 bottlenecks) behind this advantage.
-2. **Gauge-invariant `SafeSVD` scope:** Omitting the complex diagonal phase-gauge term is exact for physical observables and norms, but phase-dependent losses on raw singular vectors require the full Wan & Zhang (2019) gauge term.
+2. **Higher-rank quantum-group extensions:** `planar_eq.quantum` currently targets the $$n=2$$ Temperley–Lieb / Kauffman-bracket sector ($$U_q(\mathfrak{sl}_2)$$). Extending differentiable $$q$$ to higher-rank BMW / $$q$$-Hecke algebras is concrete future work.
+3. **Chiral topological ML scope:** Downstream biological applications (e.g. fibril polymorph classification and RI-peptide screening) are framed strictly as differentiable Kauffman-bracket / chiral topological readouts paired with 3D $$SE(3)$$ geometry—not as quantum-anyon biology.
 3. **Broader hardware validation:** Final A100/H100 and Cloud TPU (`torch_xla`) runs are scheduled once higher-memory accelerators are available.
 
 ---
