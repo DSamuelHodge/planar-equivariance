@@ -49,7 +49,7 @@ $$
 
 Applying per-atom nonlinear invariant gating $$g_a$$ and pooling over atoms *before* executing high-rank planar readouts (`3->3`, `4->2`, `4->4`) reduces activation VRAM by $$N\times$$ (e.g., `610 MB → 70.9 MB` on 4th-order elasticity) with zero loss of equivariant expressivity.
 
-### 2.3 Differentiable $$U_q(\mathfrak{sl}_2)$$ & Batched-SVD Parallel-Scan MPS
+### 2.3 Differentiable `U_q(sl_2)` & Batched-SVD Parallel-Scan MPS
 From trainable scalars $$(\log r, \gamma)$$, we construct $$q = e^{\log r + i\gamma}$$, $$A = q^{1/2}$$, and exact `cap`, `cup`, and Kauffman braiding operators $$\check{R} = A I + A^{-1} U_{\text{TL}}$$, $$\check{R}^{-1} = A^{-1} I + A U_{\text{TL}}$$ without host-device `.item()` syncs. In `MPSQuantumPlanarVQE`, the entire open-boundary chain is stored as a static-shape tensor `(L, chi, 2, chi)`. Each brickwork depth applies all `L // 2` even bonds in one batched `safe_svd` and all `L // 2 - 1` odd bonds in one batched `safe_svd`. For $$\chi \le 8$$, left/right overlap environments are computed via log-scaled Kogge–Stone parallel prefix/suffix scans in $$\lceil \log_2 L \rceil$$ batched `bmm` calls (preventing underflow/overflow at arbitrary $$L$$); for $$\chi > 8$$, normalized $$O(L \chi^3)$$ scans avoid $$O(\chi^6)$$ transfer-matrix scaling.
 
 ---
