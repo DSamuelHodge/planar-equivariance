@@ -502,10 +502,10 @@ def compute_energy_and_variance(
 
     mode = env_mode
     if mode == "auto":
-        if chi <= 12 and L >= 16:
-            mode = "hybrid"
-        elif chi <= 8:
+        if chi <= 8:
             mode = "kogge_stone"
+        elif chi <= 16 and L >= 16:
+            mode = "hybrid"
         else:
             mode = "sequential"
 

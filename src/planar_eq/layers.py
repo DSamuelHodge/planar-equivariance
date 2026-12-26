@@ -56,7 +56,7 @@ class MatrixFreePlanarLinear(nn.Module):
         bias: bool = False,
         in_symmetrizer: Optional[Callable[[torch.Tensor], torch.Tensor]] = None,
         out_symmetrizer: Optional[Callable[[torch.Tensor], torch.Tensor]] = None,
-        use_bottleneck_cse: bool = True,
+        use_bottleneck_cse: bool | str = "auto",
     ) -> None:
         super().__init__()
         self.in_order = in_order
@@ -138,7 +138,8 @@ class MatrixFreePlanarLinear(nn.Module):
           - For `r == out_order` (`num_top_pairs == 0`, e.g. `24` `r=4` perms on `4->4`), uses
             ONE fused `matmul` + ONE static `gather` + `sum` (3 CUDA kernels for all 24 diagrams).
         """
-        if not self.use_bottleneck_cse or self.group not in ("on", "son", "spn") or len(basis) == 0:
+        use_cse = (len(basis) >= 20) if self.use_bottleneck_cse == "auto" else bool(self.use_bottleneck_cse)
+        if not use_cse or self.group not in ("on", "son", "spn") or len(basis) == 0:
             return [], list(range(len(basis)))
 
         k = self.in_order
