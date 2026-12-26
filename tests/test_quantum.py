@@ -9,16 +9,23 @@ import torch.nn as nn
 
 from planar_eq.quantum import (
     BASIS_2_TO_2,
+    CATALAN_2_TO_2,
+    CATALAN_4_TO_2,
+    BraidedFactorization,
     MPSQuantumPlanarVQE,
+    QuantumPlanarDiagram,
     QuantumPlanarLinear,
     QuantumPlanarNet,
     QuantumPlanarXXZ,
+    QuantumScalarGate,
     apply_braid,
+    apply_braided_factorization,
     apply_xxz_matrix_free,
     build_pauli_xxz_bond,
     build_uq_sl2_coproducts,
     build_uq_sl2_primitives,
     compute_energy_and_variance,
+    quantum_planar_mult,
     safe_svd,
 )
 
@@ -288,3 +295,159 @@ def test_joint_xxz_discovery_with_longitudinal_field():
     assert abs(delta_learn - 0.5) < 1e-3
     assert abs(J_learn - true_J) < 1e-2
     assert abs(hz_learn - true_hz) < 1e-2
+
+
+@pytest.mark.parametrize(
+    "log_r_val,gamma_val,use_complex",
+    [
+        (math.log(1.5), 0.0, False),
+        (0.0, math.pi / 3.0, True),
+        (math.log(1.4), 0.6, True),
+        (0.0, math.pi / 2.0, True),  # non-semisimple d = 0
+    ],
+)
+def test_catalan_bases_full_rank_and_hopf_equivariant(log_r_val, gamma_val, use_complex):
+    lr = torch.tensor(log_r_val, dtype=torch.float64)
+    gm = torch.tensor(gamma_val, dtype=torch.float64)
+    q, cap, cup, R, R_inv = build_uq_sl2_primitives(lr, gm, use_complex=use_complex)
+
+    for basis, in_ord, out_ord, exp_rank in (
+        (CATALAN_2_TO_2, 2, 2, 2),
+        (CATALAN_4_TO_2, 4, 2, 5),
+    ):
+        n_in = 1 << in_ord
+        eye = torch.eye(n_in, dtype=cap.dtype).reshape((n_in, 1) + (2,) * in_ord)
+        rows = [
+            apply_braided_factorization(fac, eye, cap, cup, R, R_inv).reshape(-1)
+            for fac in basis
+        ]
+        svals = torch.linalg.svdvals(torch.stack(rows))
+        assert int((svals > 1e-10).sum().item()) == exp_rank
+
+        cop_in = build_uq_sl2_coproducts(q, order=in_ord)
+        cop_out = build_uq_sl2_coproducts(q, order=out_ord)
+        torch.manual_seed(0)
+        x = torch.randn((3, 1) + (2,) * in_ord, dtype=cap.dtype)
+        for fac in basis:
+            y = apply_braided_factorization(fac, x, cap, cup, R, R_inv)
+            for op_name in ("E", "F", "K"):
+                d_in = cop_in[op_name].reshape((2,) * in_ord + (2,) * in_ord)
+                d_out = cop_out[op_name].reshape((2,) * out_ord + (2,) * out_ord)
+                if in_ord == 2:
+                    x_act = torch.einsum("ijpq,bnpq->bnij", d_in, x)
+                else:
+                    x_act = torch.einsum("ijklabcd,mnabcd->mnijkl", d_in, x)
+                lhs = apply_braided_factorization(fac, x_act, cap, cup, R, R_inv)
+                rhs = torch.einsum("ijpq,bnpq->bnij", d_out, y)
+                assert torch.allclose(lhs, rhs, atol=1e-12), f"{op_name} failed"
+
+
+def test_apply_braid_order0_cup_insertion_and_writhe_branch_free():
+    lr = torch.tensor(math.log(1.4), dtype=torch.float64)
+    gm = torch.tensor(0.65, dtype=torch.float64)
+    _, cap, cup, R, R_inv = build_uq_sl2_primitives(lr, gm, use_complex=True)
+    A = torch.exp(0.5 * torch.complex(lr, gm))
+
+    # Regression: order-0 input (B, C) with empty braid word must not crash
+    fac_cup = BraidedFactorization((), QuantumPlanarDiagram(0, 1, writhe=1), ())
+    x0 = torch.ones((2, 3), dtype=torch.complex128)
+    out0 = apply_braided_factorization(fac_cup, x0, cap, cup, R, R_inv, A=A)
+    assert out0.shape == (2, 3, 2, 2)
+    assert torch.allclose(out0[0, 0], (-A ** 3) * cup, atol=1e-12)
+
+    # Reidemeister-I curl sign convention check
+    assert torch.allclose(torch.einsum("ijkl,kl->ij", R_inv, cup), (-A ** 3) * cup, atol=1e-12)
+    assert torch.allclose(torch.einsum("ijkl,kl->ij", R, cup), (-A ** -3) * cup, atol=1e-12)
+
+    # Regression: QuantumPlanarLinear(writhe=1) must be continuous across gamma = pi (no sqrt branch cut)
+    fac_w = BraidedFactorization((), QuantumPlanarDiagram(0, 0, writhe=1), ())
+    layer = QuantumPlanarLinear(
+        [fac_w], 1, 1, q_init_r=1.4, q_init_gamma=math.pi - 1e-4, q_mode="complex", dtype=torch.float64
+    )
+    x2 = torch.ones((1, 1, 2, 2), dtype=torch.complex128)
+    y_before = layer(x2)
+    with torch.no_grad():
+        layer.gamma.fill_(math.pi + 1e-4)
+    y_after = layer(x2)
+    assert (y_after - y_before).abs().max().item() < 1e-2
+
+
+@pytest.mark.parametrize("gate_mode", ["bilinear", "tanh"])
+def test_quantum_scalar_gate_and_net_hopf_equivariance_complex_q(gate_mode):
+    torch.manual_seed(17)
+    lr = torch.tensor(math.log(1.4), dtype=torch.float64)
+    gm = torch.tensor(0.6, dtype=torch.float64)
+    q, cap, _, _, _ = build_uq_sl2_primitives(lr, gm, use_complex=True)
+    cop2 = build_uq_sl2_coproducts(q, order=2)
+    cop4 = build_uq_sl2_coproducts(q, order=4)
+
+    # Regression: default use_quadratic=False is strictly U_q(sl_2)-equivariant for all q != 1
+    gate = QuantumScalarGate(3, gate_mode=gate_mode, dtype=torch.float64)
+    assert gate.use_quadratic is False
+    h = torch.randn(4, 3, 2, 2, dtype=torch.complex128)
+    eps = 1e-6
+    for op_name in ("E", "F", "K"):
+        d2 = cop2[op_name].reshape(2, 2, 2, 2)
+        h_act = torch.einsum("ijpq,bnpq->bnij", d2, h)
+        if op_name == "K":
+            lhs = gate(h_act, cap)
+            rhs = torch.einsum("ijpq,bnpq->bnij", d2, gate(h, cap))
+            assert torch.allclose(lhs, rhs, atol=1e-12)
+        else:
+            lhs = (gate(h + eps * h_act, cap) - gate(h - eps * h_act, cap)) / (2.0 * eps)
+            rhs = torch.einsum("ijpq,bnpq->bnij", d2, gate(h, cap))
+            assert torch.allclose(lhs, rhs, atol=1e-7)
+
+    net = QuantumPlanarNet(
+        in_channels=2,
+        hidden_channels=3,
+        out_channels=2,
+        num_layers=2,
+        q_init_r=1.4,
+        q_init_gamma=0.6,
+        q_mode="complex",
+        gate_mode=gate_mode,
+        use_catalan_2_to_2=True,
+        dtype=torch.float64,
+    )
+    x4 = torch.randn(3, 2, 2, 2, 2, 2, dtype=torch.complex128)
+    with torch.no_grad():
+        y0 = net(x4)
+        for op_name in ("E", "F", "K"):
+            d4 = cop4[op_name].reshape(2, 2, 2, 2, 2, 2, 2, 2)
+            d2 = cop2[op_name].reshape(2, 2, 2, 2)
+            x_act = torch.einsum("ijklabcd,mnabcd->mnijkl", d4, x4)
+            if op_name == "K":
+                lhs = net(x_act)
+            else:
+                lhs = (net(x4 + eps * x_act) - net(x4 - eps * x_act)) / (2.0 * eps)
+            rhs = torch.einsum("ijpq,bnpq->bnij", d2, y0)
+            assert torch.allclose(lhs, rhs, atol=1e-6), f"Net({gate_mode}) failed for {op_name}"
+
+
+def test_primitives_and_layers_validation_guards():
+    with pytest.raises(ValueError):
+        QuantumPlanarDiagram(-1, 0)
+    with pytest.raises(TypeError):
+        QuantumPlanarDiagram(0, 0, writhe=True)
+    with pytest.raises(ValueError):
+        QuantumPlanarDiagram(num_bottom_pairs=2, bottom_pair_slots=(0,))
+    with pytest.raises(ValueError):
+        BraidedFactorization(((0, 1, 2),), QuantumPlanarDiagram(), ())
+    with pytest.raises(ValueError):
+        build_uq_sl2_primitives(torch.tensor(0.1 + 0.2j), torch.tensor(0.0), use_complex=False)
+    with pytest.raises(ValueError):
+        build_uq_sl2_primitives(torch.tensor(float("nan")), torch.tensor(0.0), validate_finite=True)
+    with pytest.raises(ValueError):
+        build_uq_sl2_coproducts(torch.tensor(0.0), validate_finite=True)
+    with pytest.raises(ValueError):
+        build_uq_sl2_coproducts(torch.tensor(1.5), order=0)
+    _, cap, cup, R, R_inv = build_uq_sl2_primitives(torch.tensor(0.2), torch.tensor(0.3), use_complex=True)
+    with pytest.raises(ValueError):
+        quantum_planar_mult(QuantumPlanarDiagram(0, 1, writhe=1), torch.ones(1), cap, cup)
+    with pytest.raises(IndexError):
+        apply_braid(torch.ones(2, 2, 2), ((1, 1),), R, R_inv)
+    with pytest.raises(ValueError):
+        QuantumPlanarLinear(BASIS_2_TO_2, 1, 1, owns_q=False)(torch.randn(2, 1, 2, 2))
+    with pytest.raises(ValueError):
+        QuantumPlanarNet(2, 3, 2)(torch.randn(2, 2, 2, 2))
