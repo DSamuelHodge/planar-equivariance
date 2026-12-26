@@ -84,6 +84,8 @@ Full tables and reproduction commands are maintained in `BENCHMARKS.md`. Key hig
 | **Real rMD17 conservative force field (Ethanol, T4)** | **`PlanarMACEPotential` ($$\nu=3$$):** **2.86× lower Energy MAE** (`12.55` vs `35.89 meV`), **1.47× lower Force MAE** (`49.30` vs `72.56 meV/Å`), **1.44× faster** double-backprop training (`69.69` vs `100.14 ms`). *(Local CPU Aspirin, 21 atoms, 50 ep: Energy MAE `46.39 meV`, Force MAE `88.85 meV/Å`, MD `B=1` `23.97 ms`.)* |
 | **$$U_q(\mathfrak{sl}_2)$$ $$q$$-discovery stress tests** | Clean error `0.00e+00`–`5.14e-08`; smooth $$1/\sqrt{\text{SNR}}$$ down to `10 dB` (`5.4–6.1e-03`); **8/8** random-init convergence; joint $$(q, J, h_z)$$ recovery clean & at `25 dB`. |
 | **Vectorized MPS VQE (`chi=6`, `depth=2`)** | `L=12→100` nearly flat (`37.6 → 43.4 ms`); **15.1× faster** at $$L=50$$ than sequential Python loop (`41.7` vs `630.1 ms`). |
+| **Rank-Batched Double-CSE `4 -> 4` (T4)** | `C=32`: `9.13 → 5.45 ms` (**1.68× faster**), peak VRAM `46.4 → 22.9 MB` (**-51%**); zero per-diagram Python loops. |
+| **Hybrid Blocked MPS Scan (`L=64, chi=12`, T4)** | `31.80 ms` (**1.56× faster** than fused L+R Kogge–Stone `49.52 ms`, **6.81× faster** than sequential `216.71 ms`). |
 
 ---
 

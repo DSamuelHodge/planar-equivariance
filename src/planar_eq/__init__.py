@@ -30,6 +30,7 @@ from planar_eq.ops import (
     symplectic_form,
     unit_vector_stf2,
     unit_vector_stf4,
+    voigt_psd_square,
 )
 from planar_eq.symplectic import SymplecticPlanarFlow
 
@@ -61,6 +62,7 @@ __all__ = [
     "symplectic_form",
     "unit_vector_stf2",
     "unit_vector_stf4",
+    "voigt_psd_square",
 ]
 
 __version__ = "0.1.0"

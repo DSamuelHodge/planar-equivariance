@@ -24,6 +24,7 @@ as a continuous, differentiable parameter inside the categorical primitives (`ca
 - **`QuantumPlanarXXZ`**: Learns $$L$$-site Pasquier–Saleur XXZ Hamiltonians, recovering hidden anisotropy $$\Delta$$ under 10–40 dB noise, from distant initializations, and jointly with unknown couplings $$(J, h_z)$$.
 - **`MPSQuantumPlanarVQE` & `safe_svd`**:
   - Stores the open-boundary MPS as a single static-shape `(L, chi, 2, chi)` tensor.
+  - Supports both linear Temperley–Lieb gates (`gate_mode="linear"`) and **strictly unitary $$U_q(\mathfrak{su}(2))$$-equivariant projector gates** (`gate_mode="unitary"`, $$U(\theta) = e^{-i\theta P_0} = I + \frac{e^{-i\theta}-1}{d} U_{\text{TL}}$$ for real $$q > 0$$), applied via their rank-1 structure in $$4\chi^2$$ MACs.
   - Applies all `L // 2` even bonds in **one batched SVD** and all `L // 2 - 1` odd bonds in **one batched SVD** (zero Python loops over $$L$$).
-  - Uses log-scaled $$O(\log_2 L)$$ Kogge–Stone parallel prefix/suffix environments for $$\chi \le 8$$ and normalized $$O(L \chi^3)$$ environments for $$\chi > 8$$.
+  - Auto-dispatches environment contractions by bond dimension: **fused Left+Right Kogge–Stone** (`_parallel_scan_both`) for $$\chi \le 8$$, **Hybrid Blocked Parallel Scan** (`_hybrid_blocked_envs`, $$O(\chi^5)$$ chunk build + parallel scan over $$L/B$$ chunks) for $$9 \le \chi \le 16$$, and normalized $$O(L \chi^3)$$ for $$\chi > 16$$.
   - Stabilizes degenerate singular-value gradients via Lorentzian broadening (Liao et al. 2019) + complex SVD adjoints (Wan & Zhang 2019).
