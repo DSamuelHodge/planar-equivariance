@@ -10,10 +10,12 @@ from planar_eq.diagrams import (
 )
 from planar_eq.layers import MatrixFreePlanarLinear, PlanarQuadraticBlock
 from planar_eq.molecular import (
+    BesselRadialBasis,
     CartesianACEElasticityMPNN,
     CartesianACEPolarizabilityNet,
     CartesianElasticityMPNN,
     CartesianPolarizabilityNet,
+    GaussianRadialBasis,
     PlanarACEBlock,
     PlanarMACEPotential,
 )
@@ -35,11 +37,13 @@ from planar_eq.ops import (
 from planar_eq.symplectic import SymplecticPlanarFlow
 
 __all__ = [
+    "BesselRadialBasis",
     "CartesianACEElasticityMPNN",
     "CartesianACEPolarizabilityNet",
     "CartesianElasticityMPNN",
     "CartesianPolarizabilityNet",
     "Factorization",
+    "GaussianRadialBasis",
     "MatrixFreePlanarLinear",
     "PlanarACEBlock",
     "PlanarDiagram",
