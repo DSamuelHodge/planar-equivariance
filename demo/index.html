@@ -1,0 +1,522 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>planar_eq — Topological Vision for 3D AI</title>
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div class="app-shell" id="appShell">
+    <!-- Top Header -->
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-dot"></span>
+        <span class="brand-name">planar_eq</span>
+        <span class="brand-tag">Interactive Pitch Demo</span>
+      </div>
+
+      <nav class="tab-bar" role="tablist" aria-label="Demo Views">
+        <button class="tab-btn active" data-tab="fibrils" role="tab" aria-selected="true">
+          1 · Real Cryo-EM Fibrils
+        </button>
+        <button class="tab-btn" data-tab="flow" role="tab" aria-selected="false">
+          2 · Handedness Slider (Flow)
+        </button>
+        <button class="tab-btn" data-tab="lasso" role="tab" aria-selected="false">
+          3 · Lasso Guardrail (Biotech)
+        </button>
+      </nav>
+
+      <div class="header-actions">
+        <button class="ghost-btn" id="btnDiligence" title="Show verified stats & U_q(sl_2) moat">
+          Technical Diligence
+        </button>
+        <button class="ghost-btn" id="btnPitchMode" title="Toggle clean 16:9 Pitch Mode (P)">
+          Pitch Mode <kbd>P</kbd>
+        </button>
+      </div>
+    </header>
+
+    <!-- Hook Banner -->
+    <section class="hook-bar">
+      <p class="hook-copy" id="hookCopy">
+        <strong>Every 3D AI model today is topologically blind.</strong>
+        Watch a standard <code>SE(3)</code> network misread real patient cryo-EM twist &amp; handedness — then drop in one <code>planar_eq</code> layer.
+      </p>
+      <div class="kpi-strip" id="kpiStrip">
+        <div class="kpi-pill kpi-bad">
+          <span class="kpi-label" id="kpiLeftLabel">SE(3) Error (ext)</span>
+          <span class="kpi-val" id="kpiLeftVal">0.470°</span>
+        </div>
+        <span class="kpi-arrow">→</span>
+        <div class="kpi-pill kpi-good">
+          <span class="kpi-label" id="kpiRightLabel">planar_eq Error</span>
+          <span class="kpi-val" id="kpiRightVal">0.130°</span>
+        </div>
+        <div class="kpi-pill kpi-neutral">
+          <span class="kpi-label" id="kpiExtraLabel">Dataset</span>
+          <span class="kpi-val" id="kpiExtraVal">74 PDBs · 136 stacks</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- Inline CORS / file:// fallback notice -->
+    <div class="error-banner hidden" id="errorBanner"></div>
+
+    <!-- ================================================================ -->
+    <!-- TAB 1: REAL CRYO-EM FIBRILS SPLIT-SCREEN                         -->
+    <!-- ================================================================ -->
+    <main class="tab-panel active" id="panel-fibrils">
+      <!-- Hero PDB Selector -->
+      <div class="control-row">
+        <div class="pill-group" id="heroPills" aria-label="Real Cryo-EM PDB Structures"></div>
+        <div class="toggles-right">
+          <div class="seg-control" id="geomModeToggle" title="Switch between 3-strand extended helix & raw deposited Cα coordinates">
+            <button class="seg-btn active" data-geom="helix">3-Strand Helix</button>
+            <button class="seg-btn" data-geom="rungs">Raw PDB Cα</button>
+          </div>
+          <div class="seg-control" id="baselineToggle" title="Compare against raw-stack SE(3) or apples-to-apples extended-bundle SE(3)">
+            <button class="seg-btn active" data-base="ext">Fair Ext SE(3)</button>
+            <button class="seg-btn" data-base="raw">Raw SE(3)</button>
+          </div>
+          <button class="ghost-btn small" id="btnScatterToggle">74-PDB Scatter</button>
+        </div>
+      </div>
+
+      <!-- Synchronized Split-Screen 3D Viewports -->
+      <div class="split-grid">
+        <!-- LEFT: Standard SE(3) -->
+        <article class="viewport-card card-left">
+          <div class="vp-header">
+            <div>
+              <span class="model-chip chip-bad">Standard 3D AI</span>
+              <h2 id="leftModelTitle">SE(3) Baseline (ext bundle)</h2>
+            </div>
+            <div class="hand-badge" id="leftHandBadge">—</div>
+          </div>
+
+          <div class="canvas-wrap">
+            <canvas id="canvasFibrilLeft"></canvas>
+            <div class="vp-hint">Drag to orbit (synced) · Scroll to zoom</div>
+            <div class="vp-legend">
+              <span><i class="swatch sw-true"></i>True Cryo-EM</span>
+              <span><i class="swatch sw-bad"></i>Predicted Pitch</span>
+            </div>
+          </div>
+
+          <div class="telemetry-bar">
+            <div class="metric-cell">
+              <span class="m-label">True Twist</span>
+              <span class="m-val" id="leftTrueTwist">—</span>
+            </div>
+            <div class="metric-cell">
+              <span class="m-label">Predicted</span>
+              <span class="m-val" id="leftPredTwist">—</span>
+            </div>
+            <div class="metric-cell">
+              <span class="m-label">Abs Error</span>
+              <span class="m-val" id="leftErr">—</span>
+            </div>
+            <div class="metric-cell">
+              <span class="m-label">CPU Fwd</span>
+              <span class="m-val" id="leftMs">—</span>
+            </div>
+          </div>
+          <div class="gauge-wrap">
+            <div class="gauge-track">
+              <div class="gauge-zero"></div>
+              <div class="gauge-marker marker-true" id="leftGaugeTrue" title="True twist"></div>
+              <div class="gauge-marker marker-bad" id="leftGaugePred" title="SE(3) predicted twist"></div>
+            </div>
+            <div class="gauge-scale">
+              <span>−4.5° LH</span><span>0°</span><span>+2.5° RH</span>
+            </div>
+          </div>
+        </article>
+
+        <!-- RIGHT: + planar_eq Drop-In -->
+        <article class="viewport-card card-right">
+          <div class="vp-header">
+            <div>
+              <span class="model-chip chip-good">+ planar_eq Drop-In</span>
+              <h2>Hybrid SE(3) + Kauffman Readout</h2>
+            </div>
+            <div class="hand-badge" id="rightHandBadge">—</div>
+          </div>
+
+          <div class="canvas-wrap">
+            <canvas id="canvasFibrilRight"></canvas>
+            <div class="vp-hint">Same PDB coords · Real OOF fold prediction</div>
+            <div class="vp-legend">
+              <span><i class="swatch sw-true"></i>True Cryo-EM</span>
+              <span><i class="swatch sw-good"></i>Predicted Pitch</span>
+            </div>
+          </div>
+
+          <div class="telemetry-bar">
+            <div class="metric-cell">
+              <span class="m-label">True Twist</span>
+              <span class="m-val" id="rightTrueTwist">—</span>
+            </div>
+            <div class="metric-cell">
+              <span class="m-label">Predicted</span>
+              <span class="m-val val-good" id="rightPredTwist">—</span>
+            </div>
+            <div class="metric-cell">
+              <span class="m-label">Abs Error</span>
+              <span class="m-val val-good" id="rightErr">—</span>
+            </div>
+            <div class="metric-cell">
+              <span class="m-label">CPU Fwd</span>
+              <span class="m-val" id="rightMs">—</span>
+            </div>
+          </div>
+          <div class="gauge-wrap">
+            <div class="gauge-track">
+              <div class="gauge-zero"></div>
+              <div class="gauge-marker marker-true" id="rightGaugeTrue" title="True twist"></div>
+              <div class="gauge-marker marker-good" id="rightGaugePred" title="planar_eq predicted twist"></div>
+            </div>
+            <div class="gauge-scale">
+              <span>−4.5° LH</span><span>0°</span><span>+2.5° RH</span>
+            </div>
+          </div>
+        </article>
+      </div>
+
+      <!-- Selected PDB info footer strip -->
+      <div class="info-strip" id="heroInfoStrip">
+        <div class="info-main">
+          <strong id="heroTitle">—</strong>
+          <span class="sep">·</span>
+          <span id="heroDisease">—</span>
+          <span class="sep">·</span>
+          <span id="heroMeta">—</span>
+        </div>
+        <div class="info-note" id="heroNote">—</div>
+      </div>
+
+      <!-- Expandable 74-PDB Real Scatter Plot -->
+      <section class="scatter-card hidden" id="scatterCard">
+        <div class="scatter-head">
+          <div>
+            <h3>Real Out-of-Fold Twist Predictions — 74 RCSB Cryo-EM PDBs (136 Stacks)</h3>
+            <p>5-fold PDB-grouped CV (zero leakage). Amber points = Right-handed fibrils (6SHS, 7PY2, 8CG3, 8CGG, 8CGH, 8EZD).</p>
+          </div>
+          <button class="ghost-btn small" id="btnScatterClose">Close</button>
+        </div>
+        <div class="scatter-grid">
+          <div class="scatter-box">
+            <div class="scatter-label" id="scatterLeftLabel">SE(3) only (ext bundle) · R² = 0.256</div>
+            <canvas id="canvasScatterLeft" width="520" height="300"></canvas>
+          </div>
+          <div class="scatter-box">
+            <div class="scatter-label good" id="scatterRightLabel">Hybrid(ext) + planar_eq · R² = 0.954</div>
+            <canvas id="canvasScatterRight" width="520" height="300"></canvas>
+          </div>
+        </div>
+        <div class="scatter-tooltip hidden" id="scatterTooltip"></div>
+      </section>
+    </main>
+
+    <!-- ================================================================ -->
+    <!-- TAB 2: LIVE HANDEDNESS SLIDER (GENERATIVE FLOW)                  -->
+    <!-- ================================================================ -->
+    <main class="tab-panel" id="panel-flow">
+      <div class="flow-controls-card">
+        <div class="slider-block">
+          <div class="slider-head">
+            <span class="sl-end lh">◄ Left-Handed 3₁*</span>
+            <span class="sl-title">Target Handedness Condition: <strong id="alphaLabel">RH 3₁ (α = 1.00)</strong></span>
+            <span class="sl-end rh">Right-Handed 3₁ ►</span>
+          </div>
+          <input type="range" id="alphaSlider" min="0" max="4" step="1" value="4" aria-label="Handedness conditioning slider" />
+          <div class="slider-ticks">
+            <span>α = 0.00</span><span>0.25</span><span>0.50</span><span>0.75</span><span>α = 1.00</span>
+          </div>
+        </div>
+
+        <div class="playback-block">
+          <button class="primary-btn" id="btnPlayPause">⏸ Pause</button>
+          <div class="time-wrap">
+            <span class="t-label">Denoise <code id="tVal">t = 1.00</code></span>
+            <input type="range" id="timeSlider" min="0" max="30" step="1" value="30" aria-label="Denoising step" />
+          </div>
+          <button class="ghost-btn small" id="btnSpeed">1×</button>
+          <button class="ghost-btn small" id="btnNextSeed">Seed #10 ↻</button>
+        </div>
+      </div>
+
+      <div class="split-grid">
+        <!-- LEFT: Unconditional Flow -->
+        <article class="viewport-card card-left">
+          <div class="vp-header">
+            <div>
+              <span class="model-chip chip-bad">Standard Flow (No Switch)</span>
+              <h2>Unconditional Velocity Net</h2>
+            </div>
+            <div class="hand-badge" id="flowLeftBadge">—</div>
+          </div>
+
+          <div class="canvas-wrap">
+            <canvas id="canvasFlowLeft"></canvas>
+            <div class="vp-hint">Identical initial Gaussian noise z₀</div>
+          </div>
+
+          <div class="telemetry-bar">
+            <div class="metric-cell">
+              <span class="m-label">Generated Writhe</span>
+              <span class="m-val" id="flowLeftWrithe">—</span>
+            </div>
+            <div class="metric-cell">
+              <span class="m-label">Topo MSE</span>
+              <span class="m-val" id="flowLeftMse">—</span>
+            </div>
+            <div class="metric-cell">
+              <span class="m-label">Benchmark Match</span>
+              <span class="m-val val-bad">62.5%</span>
+            </div>
+            <div class="metric-cell">
+              <span class="m-label">Target</span>
+              <span class="m-val" id="flowLeftTarget">—</span>
+            </div>
+          </div>
+        </article>
+
+        <!-- RIGHT: + TopoAdaLNConditioner -->
+        <article class="viewport-card card-right">
+          <div class="vp-header">
+            <div>
+              <span class="model-chip chip-good">+ TopoAdaLNConditioner</span>
+              <h2>Topological CFG Flow (cfg = 2.0)</h2>
+            </div>
+            <div class="hand-badge" id="flowRightBadge">—</div>
+          </div>
+
+          <div class="canvas-wrap">
+            <canvas id="canvasFlowRight"></canvas>
+            <div class="vp-hint">Same z₀ · Kauffman braid trace (no writhe input)</div>
+          </div>
+
+          <div class="telemetry-bar">
+            <div class="metric-cell">
+              <span class="m-label">Generated Writhe</span>
+              <span class="m-val val-good" id="flowRightWrithe">—</span>
+            </div>
+            <div class="metric-cell">
+              <span class="m-label">Topo MSE</span>
+              <span class="m-val val-good" id="flowRightMse">—</span>
+            </div>
+            <div class="metric-cell">
+              <span class="m-label">Benchmark Match</span>
+              <span class="m-val val-good">100.0%</span>
+            </div>
+            <div class="metric-cell">
+              <span class="m-label">Kabsch RMSE</span>
+              <span class="m-val val-good" id="flowRightRmse">—</span>
+            </div>
+          </div>
+        </article>
+      </div>
+
+      <div class="info-strip">
+        <div class="info-main">
+          <strong>Zero writhe feature shortcut:</strong>
+          <code>include_writhe_feature=False</code> — chirality comes solely from the learned <code>U_q(sl_2)</code> Kauffman braid trace (<code>||c₊ − c₋|| = <span id="flowEmbedSep">3.61</span></code>).
+        </div>
+        <div class="info-note">Slide Left ↔ Right from identical noise z₀</div>
+      </div>
+    </main>
+
+    <!-- ================================================================ -->
+    <!-- TAB 3: LASSO-PEPTIDE TOPOLOGICAL GUARDRAIL (DEMO 2)              -->
+    <!-- ================================================================ -->
+    <main class="tab-panel" id="panel-lasso">
+      <div class="control-row">
+        <div class="pill-group" id="lassoPairPills" aria-label="Paired Lasso Peptide Seeds"></div>
+        <div class="playback-block">
+          <button class="primary-btn" id="btnLassoPlayPause">⏸ Pause</button>
+          <div class="time-wrap lasso-time">
+            <span class="t-label">Denoise <code id="lassoTVal">t = 1.00</code></span>
+            <input type="range" id="lassoTimeSlider" min="0" max="30" step="1" value="30" aria-label="Lasso denoising step" />
+          </div>
+          <button class="ghost-btn small" id="btnLassoSpeed">1×</button>
+        </div>
+      </div>
+
+      <div class="split-grid">
+        <!-- LEFT: Un-guarded Pretrained Peptide Generator -->
+        <article class="viewport-card card-left">
+          <div class="vp-header">
+            <div>
+              <span class="model-chip chip-bad">Standard Peptide Flow</span>
+              <h2>Pretrained Base (No Guardrail)</h2>
+            </div>
+            <div class="hand-badge" id="lassoLeftBadge">—</div>
+          </div>
+
+          <div class="canvas-wrap">
+            <canvas id="canvasLassoLeft"></canvas>
+            <div class="vp-hint">Drag to orbit (synced) · Identical initial noise z₀</div>
+            <div class="vp-legend">
+              <span><i class="swatch sw-true"></i>Covalent Ring</span>
+              <span><i class="swatch sw-bad"></i>Tail</span>
+              <span><i class="swatch sw-danger"></i>Clash</span>
+            </div>
+          </div>
+
+          <div class="telemetry-bar">
+            <div class="metric-cell">
+              <span class="m-label">Oracle Status</span>
+              <span class="m-val" id="lassoLeftCat">—</span>
+            </div>
+            <div class="metric-cell">
+              <span class="m-label">Ring Piercings</span>
+              <span class="m-val" id="lassoLeftPierce">—</span>
+            </div>
+            <div class="metric-cell">
+              <span class="m-label">Min Clearance</span>
+              <span class="m-val" id="lassoLeftDist">—</span>
+            </div>
+            <div class="metric-cell">
+              <span class="m-label">Ring Closure</span>
+              <span class="m-val" id="lassoLeftGap">—</span>
+            </div>
+          </div>
+        </article>
+
+        <!-- RIGHT: + TopoAdaLNConditioner(zero_init=True) Guardrail -->
+        <article class="viewport-card card-right">
+          <div class="vp-header">
+            <div>
+              <span class="model-chip chip-good">+ TopoAdaLNConditioner (zero_init)</span>
+              <h2>Topological Guardrail (cfg = 2.0)</h2>
+            </div>
+            <div class="hand-badge" id="lassoRightBadge">—</div>
+          </div>
+
+          <div class="canvas-wrap">
+            <canvas id="canvasLassoRight"></canvas>
+            <div class="vp-hint">Same z₀ · Step-0 diff = 0.0e+00 vs pretrained base</div>
+            <div class="vp-legend">
+              <span><i class="swatch sw-true"></i>Covalent Ring</span>
+              <span><i class="swatch sw-good"></i>Threaded Tail</span>
+              <span><i class="swatch sw-cyan"></i>Pierce Pt</span>
+            </div>
+          </div>
+
+          <div class="telemetry-bar">
+            <div class="metric-cell">
+              <span class="m-label">Oracle Status</span>
+              <span class="m-val val-good" id="lassoRightCat">—</span>
+            </div>
+            <div class="metric-cell">
+              <span class="m-label">Ring Piercings</span>
+              <span class="m-val val-good" id="lassoRightPierce">—</span>
+            </div>
+            <div class="metric-cell">
+              <span class="m-label">Min Clearance</span>
+              <span class="m-val val-good" id="lassoRightDist">—</span>
+            </div>
+            <div class="metric-cell">
+              <span class="m-label">Batch Diversity</span>
+              <span class="m-val" id="lassoRightDiv">—</span>
+            </div>
+          </div>
+        </article>
+      </div>
+
+      <!-- Full 64-Seed Real Batch Outcome Matrix -->
+      <section class="yield-strip-card">
+        <div class="yield-col">
+          <div class="yield-head">
+            <strong class="val-bad">Un-guarded Batch (64 seeds):</strong>
+            <span id="lassoLeftYieldTxt">—</span>
+          </div>
+          <div class="yield-grid" id="lassoGridLeft"></div>
+        </div>
+        <div class="yield-col">
+          <div class="yield-head">
+            <strong class="val-good">Guardrailed Batch (same 64 seeds):</strong>
+            <span id="lassoRightYieldTxt">—</span>
+          </div>
+          <div class="yield-grid" id="lassoGridRight"></div>
+        </div>
+      </section>
+
+      <div class="info-strip">
+        <div class="info-main">
+          <strong>Synthetic Cα-scale lasso backbone (12-res ring + 16-res tail):</strong>
+          Verified by exact Möller–Trumbore piercing &amp; 3D segment-distance oracle (<code>zero_init</code> step-0 diff = <code id="lassoZeroDiff">0.0e+00</code>).
+        </div>
+        <div class="info-note">Click outlined tiles to replay paired z₀ trajectories</div>
+      </div>
+    </main>
+
+    <!-- Collapsible Technical Diligence Drawer -->
+    <aside class="diligence-drawer" id="diligenceDrawer" aria-hidden="true">
+      <div class="drawer-head">
+        <div>
+          <span class="model-chip chip-neutral">Technical Diligence</span>
+          <h3>Defensible Moat &amp; Verified Statistics</h3>
+        </div>
+        <button class="ghost-btn small" id="btnCloseDiligence">✕</button>
+      </div>
+      <div class="drawer-body">
+        <section class="d-sec">
+          <h4>1. Why Standard 3D AI Fails (Even Chiral SE(3))</h4>
+          <p>
+            Local <code>SE(3)</code> invariant features (bond lengths, angles, local torsions) alias across multi-crossing helices and knots. Even given the <strong>exact same extended <code>(3, 20, 3)</code> bundle coordinates</strong>, <code>SE(3)</code> only achieves <code>R² = 0.256</code> (MAE <code>0.470°</code>) on 74 real cryo-EM amyloid PDBs.
+          </p>
+        </section>
+
+        <section class="d-sec">
+          <h4>2. Verified Benchmark Summary (5-Fold PDB-Grouped CV)</h4>
+          <table class="d-table" id="diligenceTable">
+            <thead>
+              <tr><th>Model</th><th>OOF MAE</th><th>R²</th><th>Learned γ</th></tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+          <p class="d-fine" id="diligencePvals">Loading paired significance tests…</p>
+        </section>
+
+        <section class="d-sec">
+          <h4>3. The Moat: Differentiable U<sub>q</sub>(sl<sub>2</sub>) Phase Unwrapping</h4>
+          <p>
+            Fixed Jones roots of unity (e.g. <code>q = e^(iπ/3)</code>) alias across wide twist ranges. Making <code>q = exp(log r + iγ)</code> end-to-end differentiable lets gradient descent tune the topological Nyquist frequency (<code>γ ≈ 0.35–0.45</code> on both synthetic braids and real cryo-EM fibrils).
+          </p>
+        </section>
+
+        <section class="d-sec">
+          <h4>4. Drop-In Integration (Pretrained Checkpoints)</h4>
+          <pre class="code-box">from planar_eq.quantum import TopoAdaLNConditioner
+
+# ControlNet-style zero_init keeps step-0 bit-identical
+cond = TopoAdaLNConditioner(
+    topo_dim=5, cond_dim=d_model,
+    cfg_drop_prob=0.1, zero_init=True,
+)
+c = cond(t, readout.forward_features(braids))</pre>
+        </section>
+
+        <section class="d-sec" id="diligenceLassoSec">
+          <h4>5. Demo 2: Lasso-Peptide Guardrail (Real Run)</h4>
+          <p id="diligenceLassoSummary">Loading measured 64-seed guardrail results…</p>
+          <p class="d-fine" id="diligenceLassoFine"></p>
+        </section>
+
+        <section class="d-sec d-disclaimer">
+          <h4>Scope &amp; Framing</h4>
+          <p>
+            Classical layers support arbitrary <code>n</code>; <code>planar_eq.quantum</code> targets the <code>n=2</code> Temperley–Lieb / Kauffman sector. Biological models are framed strictly as <strong>chiral topological ML</strong> paired with 3D <code>SE(3)</code> geometry. All values displayed in this demo are real PyTorch out-of-fold outputs exported from <code>scripts/export_investor_demo1.py</code>.
+          </p>
+        </section>
+      </div>
+    </aside>
+  </div>
+
+  <script src="./app.js"></script>
+</body>
+</html>

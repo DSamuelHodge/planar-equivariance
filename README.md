@@ -56,6 +56,12 @@ b = tbnn(S, Omega)  # strictly symmetric, traceless, realizable, O(3)-equivarian
 
 ## Documentation & Benchmarks
 
+- **Interactive Investor Demo (`demo/`):** Standalone zero-dependency split-screen 3D web viewer showcasing (1) real 74-PDB cryo-EM fibril twist/handedness (`SE(3)` vs `planar_eq`), (2) a live generative handedness slider (`LH 3₁*` ↔ `RH 3₁`), and (3) a synthetic lasso-peptide topological guardrail (`TopoAdaLNConditioner(..., zero_init=True)` raising valid threaded yield from `40.6%` to `100.0%` across 64 held-out noise seeds). Launch locally with:
+  ```bash
+  python -m http.server 8080 --directory demo
+  # open http://localhost:8080 (keys 1/2/3 switch tabs, P toggles Pitch Mode)
+  ```
+  Re-export real data payloads from PyTorch via `python scripts/export_investor_demo1.py` and `python scripts/export_investor_demo2.py`.
 - **Documentation (Blume):** Live at [dsamuelhodge.github.io/planar-equivariance](https://dsamuelhodge.github.io/planar-equivariance/) (source in [docs/](docs/), preview locally with `cd docs && npm install && npm run dev`).
 - **Technical Report (`v0.2.0`):** See [docs/technical-report.mdx](docs/technical-report.mdx).
 - **Benchmarks:** See [BENCHMARKS.md](BENCHMARKS.md) for verified Tesla T4 GPU and CPU benchmarks (matrix-free `O(n)/SO(n)/Sp(n)/S_n` scaling, `e3nn` comparisons, Ling et al. 2016 TBNN, $Sp(6)$ symplectic dynamics, real QM7b & Materials Project elasticity, Phase 1 non-Hermitian / ground-state $q$-discovery, and `L=128` MPS scaling).
