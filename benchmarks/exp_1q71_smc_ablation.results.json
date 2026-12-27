@@ -1,0 +1,169 @@
+{
+  "pdb_id": "1Q71",
+  "n_eval": 64,
+  "num_particles": 8,
+  "num_steps": 30,
+  "cfg_scale": 2.0,
+  "sde_noise": 0.14,
+  "clash_weights": {
+    "w_steric": 12.0,
+    "w_node": 6.0,
+    "w_ring": 4.0,
+    "d_safe_ang": 2.45,
+    "d_node_safe_ang": 2.25
+  },
+  "total_elapsed_sec": 391.03,
+  "methods": {
+    "cfg_k1": {
+      "n": 64,
+      "valid_count": 62,
+      "valid_rate": 0.96875,
+      "counts": {
+        "valid_threaded": 62,
+        "unthreaded": 0,
+        "self_piercing_clash": 2,
+        "double_pierced": 0,
+        "broken_ring": 0
+      },
+      "mean_heldout_rmsd_ang": 1.126,
+      "diversity_pairwise_rmsd_ang": 1.241,
+      "mean_min_dist_ang": 3.125,
+      "mean_resamples": 0.0,
+      "mean_ess": 1.0,
+      "sec_total": 8.71,
+      "ms_per_seed": 136.1
+    },
+    "best_of_k_topo": {
+      "n": 64,
+      "valid_count": 63,
+      "valid_rate": 0.984375,
+      "counts": {
+        "valid_threaded": 63,
+        "unthreaded": 0,
+        "self_piercing_clash": 1,
+        "double_pierced": 0,
+        "broken_ring": 0
+      },
+      "mean_heldout_rmsd_ang": 1.129,
+      "diversity_pairwise_rmsd_ang": 1.146,
+      "mean_min_dist_ang": 3.157,
+      "mean_resamples": 0.0,
+      "mean_ess": 8.0,
+      "sec_total": 18.58,
+      "ms_per_seed": 290.4
+    },
+    "smc_topo_only": {
+      "n": 64,
+      "valid_count": 63,
+      "valid_rate": 0.984375,
+      "counts": {
+        "valid_threaded": 63,
+        "unthreaded": 0,
+        "self_piercing_clash": 1,
+        "double_pierced": 0,
+        "broken_ring": 0
+      },
+      "mean_heldout_rmsd_ang": 1.102,
+      "diversity_pairwise_rmsd_ang": 1.24,
+      "mean_min_dist_ang": 3.221,
+      "mean_resamples": 0.0,
+      "mean_ess": 7.28,
+      "sec_total": 66.25,
+      "ms_per_seed": 1035.2
+    },
+    "best_of_k_clash_ode": {
+      "n": 64,
+      "valid_count": 64,
+      "valid_rate": 1.0,
+      "counts": {
+        "valid_threaded": 64,
+        "unthreaded": 0,
+        "self_piercing_clash": 0,
+        "double_pierced": 0,
+        "broken_ring": 0
+      },
+      "mean_heldout_rmsd_ang": 1.104,
+      "diversity_pairwise_rmsd_ang": 1.139,
+      "mean_min_dist_ang": 3.279,
+      "mean_resamples": 0.0,
+      "mean_ess": 8.0,
+      "sec_total": 35.0,
+      "ms_per_seed": 546.9
+    },
+    "best_of_k_clash_sde": {
+      "n": 64,
+      "valid_count": 64,
+      "valid_rate": 1.0,
+      "counts": {
+        "valid_threaded": 64,
+        "unthreaded": 0,
+        "self_piercing_clash": 0,
+        "double_pierced": 0,
+        "broken_ring": 0
+      },
+      "mean_heldout_rmsd_ang": 1.103,
+      "diversity_pairwise_rmsd_ang": 1.23,
+      "mean_min_dist_ang": 3.26,
+      "mean_resamples": 0.0,
+      "mean_ess": 8.0,
+      "sec_total": 34.25,
+      "ms_per_seed": 535.2
+    },
+    "smc_clash_aware": {
+      "n": 64,
+      "valid_count": 64,
+      "valid_rate": 1.0,
+      "counts": {
+        "valid_threaded": 64,
+        "unthreaded": 0,
+        "self_piercing_clash": 0,
+        "double_pierced": 0,
+        "broken_ring": 0
+      },
+      "mean_heldout_rmsd_ang": 1.103,
+      "diversity_pairwise_rmsd_ang": 1.23,
+      "mean_min_dist_ang": 3.26,
+      "mean_resamples": 0.0,
+      "mean_ess": 7.29,
+      "sec_total": 121.36,
+      "ms_per_seed": 1896.2
+    }
+  },
+  "paired_mcnemar": {
+    "smc_clash_vs_cfg_k1": {
+      "a": "smc_clash_aware",
+      "b": "cfg_k1",
+      "a_only_valid": 2,
+      "b_only_valid": 0,
+      "exact_mcnemar_p": 0.5
+    },
+    "smc_clash_vs_best8_topo": {
+      "a": "smc_clash_aware",
+      "b": "best_of_k_topo",
+      "a_only_valid": 1,
+      "b_only_valid": 0,
+      "exact_mcnemar_p": 1.0
+    },
+    "smc_clash_vs_best8_clash_ode": {
+      "a": "smc_clash_aware",
+      "b": "best_of_k_clash_ode",
+      "a_only_valid": 0,
+      "b_only_valid": 0,
+      "exact_mcnemar_p": 1.0
+    },
+    "smc_clash_vs_best8_clash_sde": {
+      "a": "smc_clash_aware",
+      "b": "best_of_k_clash_sde",
+      "a_only_valid": 0,
+      "b_only_valid": 0,
+      "exact_mcnemar_p": 1.0
+    },
+    "smc_topo_vs_best8_topo": {
+      "a": "smc_topo_only",
+      "b": "best_of_k_topo",
+      "a_only_valid": 1,
+      "b_only_valid": 1,
+      "exact_mcnemar_p": 1.0
+    }
+  }
+}
