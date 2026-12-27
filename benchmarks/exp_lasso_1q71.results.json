@@ -1,0 +1,76 @@
+{
+  "pdb_id": "1Q71",
+  "pdb_url": "https://files.rcsb.org/download/1Q71.pdb",
+  "residue_labels": [
+    "GLY1",
+    "GLY2",
+    "ALA3",
+    "GLY4",
+    "HIS5",
+    "VAL6",
+    "PRO7",
+    "GLU8",
+    "TYR9",
+    "PHE10",
+    "VAL11",
+    "GLY12",
+    "ILE13",
+    "GLY14",
+    "THR15",
+    "PRO16",
+    "ILE17",
+    "SER18",
+    "PHE19",
+    "TYR20",
+    "GLY21"
+  ],
+  "num_nmr_models": 20,
+  "real_nmr_oracle_valid": 20,
+  "real_nmr_pairwise_rmsd_ang": 0.77,
+  "n_ring": 8,
+  "n_tail": 13,
+  "n_total": 21,
+  "coord_scale_ang": 3.5,
+  "oracle_thresholds_ang": {
+    "d_clash": 2.0,
+    "d_node_clash": 2.2,
+    "max_ring_gap": 7.5
+  },
+  "topo_dim": 10,
+  "zero_init_step0_max_diff": 0.0,
+  "proto_sep_valid_vs_unthreaded": 2.805,
+  "proto_sep_valid_vs_clash": 0.754,
+  "final_base_loss": 0.4054,
+  "final_finetune_loss": 0.3593,
+  "diversity_pairwise_rmsd_guarded_ang": 1.237,
+  "diversity_pairwise_rmsd_base_valid_ang": 1.676,
+  "elapsed_sec": 111.07,
+  "methods": {
+    "base_unguarded": {
+      "n": 64,
+      "valid_rate": 0.234375,
+      "counts": {
+        "valid_threaded": 15,
+        "unthreaded": 15,
+        "self_piercing_clash": 31,
+        "double_pierced": 0,
+        "broken_ring": 3
+      },
+      "mean_valid_rmsd_to_heldout_1q71_ang": 1.4475045287031374,
+      "mean_min_dist_ang": 1.915597035528227
+    },
+    "cfg_2.0": {
+      "n": 64,
+      "valid_rate": 0.8125,
+      "counts": {
+        "valid_threaded": 52,
+        "unthreaded": 0,
+        "self_piercing_clash": 12,
+        "double_pierced": 0,
+        "broken_ring": 0
+      },
+      "mean_valid_rmsd_to_heldout_1q71_ang": 0.9809419589488926,
+      "mean_min_dist_ang": 2.8521760438759967
+    }
+  }
+}

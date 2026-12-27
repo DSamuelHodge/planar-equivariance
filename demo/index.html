@@ -336,6 +336,7 @@
       <div class="control-row">
         <div class="pill-group" id="lassoPairPills" aria-label="Paired Lasso Peptide Seeds"></div>
         <div class="playback-block">
+          <button class="ghost-btn small" id="btnLassoRef" title="Overlay real held-out PDB 1Q71 NMR Model 17">1Q71 Ref</button>
           <button class="primary-btn" id="btnLassoPlayPause">⏸ Pause</button>
           <div class="time-wrap lasso-time">
             <span class="t-label">Denoise <code id="lassoTVal">t = 1.00</code></span>
@@ -420,8 +421,8 @@
               <span class="m-val val-good" id="lassoRightDist">—</span>
             </div>
             <div class="metric-cell">
-              <span class="m-label">Batch Diversity</span>
-              <span class="m-val" id="lassoRightDiv">—</span>
+              <span class="m-label">Held-Out 1Q71</span>
+              <span class="m-val" id="lassoRightRmsd">—</span>
             </div>
           </div>
         </article>
@@ -447,10 +448,10 @@
 
       <div class="info-strip">
         <div class="info-main">
-          <strong>Synthetic Cα-scale lasso backbone (12-res ring + 16-res tail):</strong>
-          Verified by exact Möller–Trumbore piercing &amp; 3D segment-distance oracle (<code>zero_init</code> step-0 diff = <code id="lassoZeroDiff">0.0e+00</code>).
+          <strong>Real RCSB PDB <code>1Q71</code> (Microcin J25, 20 NMR models):</strong>
+          <code>Gly1–Glu8</code> macrolactam ring + <code>Tyr9–Gly21</code> threaded tail · Möller–Trumbore oracle in Ångströms (<code>zero_init</code> diff = <code id="lassoZeroDiff">0.0e+00</code>).
         </div>
-        <div class="info-note">Click outlined tiles to replay paired z₀ trajectories</div>
+        <div class="info-note">Models 1–16 train · 17–20 held out for RMSD</div>
       </div>
     </main>
 
@@ -502,8 +503,8 @@ c = cond(t, readout.forward_features(braids))</pre>
         </section>
 
         <section class="d-sec" id="diligenceLassoSec">
-          <h4>5. Demo 2: Lasso-Peptide Guardrail (Real Run)</h4>
-          <p id="diligenceLassoSummary">Loading measured 64-seed guardrail results…</p>
+          <h4>5. Demo 2: Real PDB 1Q71 Lasso Guardrail</h4>
+          <p id="diligenceLassoSummary">Loading measured 64-seed 1Q71 guardrail results…</p>
           <p class="d-fine" id="diligenceLassoFine"></p>
         </section>
 

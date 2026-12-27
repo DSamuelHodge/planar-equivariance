@@ -34,6 +34,7 @@
     lassoSpeed: 1,
     lassoAccum: 0,
     lassoHold: 0,
+    lassoShowRef: false,
   };
 
   const $ = (id) => document.getElementById(id);
@@ -333,14 +334,41 @@
     ctx.restore();
   }
 
-  function drawLassoCanvas(canvas, pts, oracle, isGoodSide, showOverlay) {
+  function drawLassoCanvas(canvas, pts, oracle, isGoodSide, showOverlay, refPts) {
     const { ctx, w, h } = resizeCanvasHiDPI(canvas);
     ctx.clearRect(0, 0, w, h);
-    const scalePx = Math.min(w, h) * 0.102;
+    // Normalize native Ångström coordinates cleanly into the camera's canonical radius (~[-2.5, 2.5])
+    const coordDiv = state.lasso.meta.units === "Å" ? 3.5 : 1.0;
+    const normPts = (arr) => arr.map((p) => [p[0] / coordDiv, p[1] / coordDiv, p[2] / coordDiv]);
+    const scalePx = Math.min(w, h) * 0.105;
     const nRing = state.lasso.meta.n_ring;
     const cam = state.camLasso;
 
-    const proj = pts.map((p) => projectPoint(p, cam, w, h, scalePx));
+    const proj = normPts(pts).map((p) => projectPoint(p, cam, w, h, scalePx));
+
+    // Optional real held-out PDB 1Q71 NMR Model 17 reference ghost overlay (right viewport)
+    if (isGoodSide && refPts && state.lassoShowRef && showOverlay) {
+      const rp = normPts(refPts).map((p) => projectPoint(p, cam, w, h, scalePx));
+      ctx.save();
+      ctx.strokeStyle = "rgba(192, 132, 252, 0.72)";
+      ctx.lineWidth = 2.0;
+      ctx.setLineDash([4, 4]);
+      ctx.beginPath();
+      for (let i = 0; i < nRing; i++) {
+        if (i === 0) ctx.moveTo(rp[i].x, rp[i].y);
+        else ctx.lineTo(rp[i].x, rp[i].y);
+      }
+      ctx.closePath();
+      ctx.stroke();
+      ctx.beginPath();
+      for (let i = nRing - 1; i < rp.length; i++) {
+        if (i === nRing - 1) ctx.moveTo(rp[i].x, rp[i].y);
+        else ctx.lineTo(rp[i].x, rp[i].y);
+      }
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.restore();
+    }
 
     // 1. Subtle translucent covalent ring disk (makes threading vs missing unmistakable!)
     if (showOverlay) {
@@ -417,7 +445,8 @@
     // 5. Real oracle overlays near/at t = 1.0
     if (showOverlay && oracle) {
       if (oracle.valid && oracle.pierce_points && oracle.pierce_points.length > 0) {
-        const pp = projectPoint(oracle.pierce_points[0], cam, w, h, scalePx);
+        const ppRaw = oracle.pierce_points[0];
+        const pp = projectPoint([ppRaw[0] / coordDiv, ppRaw[1] / coordDiv, ppRaw[2] / coordDiv], cam, w, h, scalePx);
         ctx.save();
         ctx.strokeStyle = "#22d3ee";
         ctx.lineWidth = 2.2;
@@ -432,8 +461,10 @@
         ctx.fill();
         ctx.restore();
       } else if (oracle.clash_pair) {
-        const c1 = projectPoint(oracle.clash_pair[0], cam, w, h, scalePx);
-        const c2 = projectPoint(oracle.clash_pair[1], cam, w, h, scalePx);
+        const a0 = oracle.clash_pair[0];
+        const a1 = oracle.clash_pair[1];
+        const c1 = projectPoint([a0[0] / coordDiv, a0[1] / coordDiv, a0[2] / coordDiv], cam, w, h, scalePx);
+        const c2 = projectPoint([a1[0] / coordDiv, a1[1] / coordDiv, a1[2] / coordDiv], cam, w, h, scalePx);
         const mx = 0.5 * (c1.x + c2.x);
         const my = 0.5 * (c1.y + c2.y);
         const pulse = 1.0 + 0.16 * Math.sin(performance.now() * 0.008);
@@ -647,22 +678,30 @@
     $("lassoLeftCat").textContent = catLabel(bo.category);
     $("lassoLeftCat").className = "m-val " + (bo.valid ? "val-good" : "val-danger");
     $("lassoLeftPierce").textContent = String(bo.pierce_count);
-    $("lassoLeftDist").textContent = bo.min_tail_ring_dist.toFixed(2);
-    $("lassoLeftDist").className = "m-val " + (bo.min_tail_ring_dist < 0.58 ? "val-danger" : "val-bad");
-    $("lassoLeftGap").textContent = bo.ring_gap.toFixed(2);
+    const u = m.units ? ` ${m.units}` : "";
+    const dClash = m.d_clash_ang !== undefined ? m.d_clash_ang : 0.58;
+    $("lassoLeftDist").textContent = `${bo.min_tail_ring_dist.toFixed(2)}${u}`;
+    $("lassoLeftDist").className = "m-val " + (bo.min_tail_ring_dist < dClash ? "val-danger" : "val-bad");
+    $("lassoLeftGap").textContent = `${bo.ring_gap.toFixed(2)}${u}`;
 
     const rb = $("lassoRightBadge");
     rb.textContent = go.valid ? "✓ VALID: THREADED LASSO" : `✗ ${catLabel(go.category)}`;
     rb.className = "hand-badge " + (go.valid ? "badge-ok" : "badge-err");
     $("lassoRightCat").textContent = catLabel(go.category);
+    $("lassoRightCat").className = "m-val " + (go.valid ? "val-good" : "val-danger");
     $("lassoRightPierce").textContent = String(go.pierce_count);
-    $("lassoRightDist").textContent = go.min_tail_ring_dist.toFixed(2);
-    $("lassoRightDiv").textContent = `${m.diversity_pairwise_rmsd_guarded.toFixed(2)} RMSD`;
+    $("lassoRightDist").textContent = `${go.min_tail_ring_dist.toFixed(2)}${u}`;
+    $("lassoRightDist").className = "m-val " + (go.min_tail_ring_dist < dClash ? "val-danger" : "val-good");
+    $("lassoRightRmsd").textContent =
+      go.rmsd_to_heldout_1q71_ang !== null && go.rmsd_to_heldout_1q71_ang !== undefined
+        ? `${go.rmsd_to_heldout_1q71_ang.toFixed(2)} Å`
+        : "—";
 
+    const fmtBroken = (c) => (c.broken_ring > 0 ? ` · ${c.broken_ring} brk` : "");
     $("lassoLeftYieldTxt").textContent =
-      `${mb.counts.valid_threaded}/${mb.n} valid · ${mb.counts.self_piercing_clash} clash · ${mb.counts.unthreaded} unthr`;
+      `${mb.counts.valid_threaded}/${mb.n} valid · ${mb.counts.self_piercing_clash} clash · ${mb.counts.unthreaded} unthr${fmtBroken(mb.counts)}`;
     $("lassoRightYieldTxt").textContent =
-      `${mc.counts.valid_threaded}/${mc.n} valid · ${mc.counts.self_piercing_clash} clash · ${mc.counts.unthreaded} unthr`;
+      `${mc.counts.valid_threaded}/${mc.n} valid · ${mc.counts.self_piercing_clash} clash · ${mc.counts.unthreaded} unthr${fmtBroken(mc.counts)}`;
 
     // Highlight active pill & batch tiles
     document.querySelectorAll("#lassoPairPills .hero-pill").forEach((b, i) => {
@@ -888,8 +927,8 @@
       }
       const pair = state.lasso.pairs[state.lassoPairIdx];
       const showOverlay = state.lassoStepIdx >= state.lasso.meta.num_steps - 3;
-      drawLassoCanvas($("canvasLassoLeft"), pair.base_frames[state.lassoStepIdx], pair.base_oracle, false, showOverlay);
-      drawLassoCanvas($("canvasLassoRight"), pair.guarded_frames[state.lassoStepIdx], pair.guarded_oracle, true, showOverlay);
+      drawLassoCanvas($("canvasLassoLeft"), pair.base_frames[state.lassoStepIdx], pair.base_oracle, false, showOverlay, null);
+      drawLassoCanvas($("canvasLassoRight"), pair.guarded_frames[state.lassoStepIdx], pair.guarded_oracle, true, showOverlay, pair.ref_1q71_aligned || null);
     }
 
     requestAnimationFrame(tick);
@@ -943,22 +982,26 @@
     if (state.lasso) {
       const lp = $("lassoPairPills");
       lp.innerHTML = "";
-      let clashCnt = 0, unthrCnt = 0, okCnt = 0;
+      let clashCnt = 0, unthrCnt = 0, brkCnt = 0;
       state.lasso.pairs.forEach((p, idx) => {
         const b = document.createElement("button");
         b.className = "hero-pill" + (idx === state.lassoPairIdx ? " active" : "");
         let label;
-        if (p.base_oracle.category === "self_piercing_clash") {
+        if (!p.guarded_oracle.valid) {
+          label = `Resid #${p.seed}`;
+        } else if (p.base_oracle.category === "self_piercing_clash") {
           clashCnt += 1;
           label = `Clash ${clashCnt}`;
         } else if (p.base_oracle.category === "unthreaded") {
           unthrCnt += 1;
           label = `Unthr ${unthrCnt}`;
+        } else if (p.base_oracle.category === "broken_ring") {
+          brkCnt += 1;
+          label = `Broken ${brkCnt}`;
         } else {
-          okCnt += 1;
-          label = `Lucky #${p.seed}`;
+          label = `Lucky`;
         }
-        b.innerHTML = (p.base_oracle.valid ? "" : '<span class="rh-dot"></span>') + label;
+        b.innerHTML = (!p.base_oracle.valid && p.guarded_oracle.valid ? '<span class="rh-dot"></span>' : "") + label;
         b.addEventListener("click", () => {
           state.lassoPairIdx = idx;
           state.lassoStepIdx = state.lasso.meta.num_steps;
@@ -981,7 +1024,8 @@
           const el = document.createElement("div");
           el.className = `y-tile ${catTileClass(cat)}` + (row.has_trajectory ? " has-traj" : "");
           el.dataset.batchIdx = String(row.idx);
-          el.title = `Seed #${row.seed}: ${cat} | pierce=${pierce}, min_dist=${minDist.toFixed(2)}` + (row.has_trajectory ? " (click to view 3D)" : "");
+          const unitTxt = state.lasso.meta.units ? ` ${state.lasso.meta.units}` : "";
+          el.title = `Seed #${row.seed}: ${cat} | pierce=${pierce}, min_dist=${minDist.toFixed(2)}${unitTxt}` + (row.has_trajectory ? " (click to view 3D)" : "");
           if (row.has_trajectory) {
             el.addEventListener("click", () => {
               state.lassoPairIdx = trajLookup[row.idx];
@@ -1000,14 +1044,17 @@
       const lm = state.lasso.meta;
       const mb = lm.methods.base_unguarded;
       const mc = lm.methods["cfg_2.0"];
-      const ms = lm.methods.smc_exact_drift;
+      const mult = mb.valid_rate > 0 ? (mc.valid_rate / mb.valid_rate).toFixed(2) : "—";
+      const refRmsd = mc.mean_valid_rmsd_to_heldout_1q71_ang;
       $("diligenceLassoSummary").textContent =
-        `Same 64 held-out noise seeds: un-guarded base ${mb.counts.valid_threaded}/${mb.n} (${(mb.valid_rate * 100).toFixed(1)}%: ${mb.counts.self_piercing_clash} clash, ${mb.counts.unthreaded} unthreaded) → ` +
-        `+ TopoAdaLNConditioner(zero_init=True) ${mc.counts.valid_threaded}/${mc.n} (${(mc.valid_rate * 100).toFixed(1)}%, pairwise Kabsch RMSD = ${lm.diversity_pairwise_rmsd_guarded.toFixed(2)} vs base valid ${lm.diversity_pairwise_rmsd_base_valid.toFixed(2)}).`;
+        `Real RCSB PDB ${lm.pdb_id} (${lm.peptide_name}, ${lm.real_nmr_oracle_valid}/${lm.num_nmr_models} NMR models valid): ` +
+        `same 64 held-out noise seeds jump from ${mb.counts.valid_threaded}/${mb.n} (${(mb.valid_rate * 100).toFixed(1)}%) → ` +
+        `${mc.counts.valid_threaded}/${mc.n} (${(mc.valid_rate * 100).toFixed(1)}%, ${mult}× yield; ${mc.counts.self_piercing_clash} residual clashes).`;
       $("diligenceLassoFine").textContent =
-        `Step-0 max diff = ${lm.zero_init_step0_max_diff.toExponential(1)} | ` +
-        `||c_valid−c_unthr||=${lm.proto_sep_valid_vs_unthreaded.toFixed(2)}, ||c_valid−c_clash||=${lm.proto_sep_valid_vs_clash.toFixed(2)} | ` +
-        `CFG+SMC (n=${ms.n}): ${(ms.valid_rate * 100).toFixed(1)}% valid (resamples=${ms.mean_resamples.toFixed(2)}, ESS=${ms.mean_ess.toFixed(1)}).`;
+        `Step-0 diff = ${lm.zero_init_step0_max_diff.toExponential(1)} | ` +
+        (refRmsd !== null && refRmsd !== undefined ? `Held-out 1Q71 NMR RMSD = ${refRmsd.toFixed(2)} Å | ` : "") +
+        `Diversity pairwise RMSD = ${lm.diversity_pairwise_rmsd_guarded_ang.toFixed(2)} Å (real NMR = ${lm.real_nmr_pairwise_rmsd_ang.toFixed(2)} Å) | ` +
+        `||c_valid−c_unthr||=${lm.proto_sep_valid_vs_unthreaded.toFixed(2)}, ||c_valid−c_clash||=${lm.proto_sep_valid_vs_clash.toFixed(2)}.`;
     }
   }
 
@@ -1119,6 +1166,11 @@
         $("lassoTimeSlider").value = "0";
       }
       $("btnLassoPlayPause").textContent = state.lassoPlaying ? "⏸ Pause" : "▶ Play";
+    });
+    $("btnLassoRef").addEventListener("click", (e) => {
+      state.lassoShowRef = !state.lassoShowRef;
+      e.currentTarget.style.borderColor = state.lassoShowRef ? "#c084fc" : "";
+      e.currentTarget.style.color = state.lassoShowRef ? "#e9d5ff" : "";
     });
     $("btnLassoSpeed").addEventListener("click", () => {
       const cycle = [0.5, 1, 2];
