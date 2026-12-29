@@ -1,0 +1,55 @@
+{
+  "seed": 42,
+  "n_ring": 12,
+  "n_tail": 16,
+  "topo_dim": 10,
+  "num_per_class": 96,
+  "base_epochs": 240,
+  "finetune_epochs": 220,
+  "final_base_loss": 0.30458441376686096,
+  "final_finetune_loss": 0.27230650186538696,
+  "zero_init_step0_max_diff": 0.0,
+  "proto_sep_valid_vs_unthreaded": 2.519824504852295,
+  "proto_sep_valid_vs_clash": 1.4161856174468994,
+  "elapsed_sec": 92.54392539989203,
+  "methods": {
+    "base_unguarded": {
+      "n": 64,
+      "valid_rate": 0.40625,
+      "counts": {
+        "valid_threaded": 26,
+        "unthreaded": 3,
+        "self_piercing_clash": 35,
+        "double_pierced": 0,
+        "broken_ring": 0
+      },
+      "mean_min_dist": 0.5020871799048546
+    },
+    "cfg_2.0": {
+      "n": 64,
+      "valid_rate": 1.0,
+      "counts": {
+        "valid_threaded": 64,
+        "unthreaded": 0,
+        "self_piercing_clash": 0,
+        "double_pierced": 0,
+        "broken_ring": 0
+      },
+      "mean_min_dist": 0.9210575909927631
+    },
+    "smc_exact_drift": {
+      "n": 32,
+      "valid_rate": 1.0,
+      "counts": {
+        "valid_threaded": 32,
+        "unthreaded": 0,
+        "self_piercing_clash": 0,
+        "double_pierced": 0,
+        "broken_ring": 0
+      },
+      "mean_min_dist": 0.9002081839067401,
+      "mean_resamples": 0.0,
+      "mean_ess": 7.982696970303853
+    }
+  }
+}

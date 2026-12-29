@@ -46,6 +46,27 @@ def test_topo_adaln_conditioner_cfg_dropout_and_mask():
     assert torch.allclose(out_p[2], out_u[2], atol=1e-7)
 
 
+def test_topo_adaln_conditioner_zero_init_identity_and_grad():
+    torch.manual_seed(42)
+    cond = TopoAdaLNConditioner(topo_dim=5, cond_dim=16, cfg_drop_prob=0.0, zero_init=True)
+    cond.eval()
+    t = torch.linspace(0.1, 0.9, 4)
+    c = torch.randn(4, 5)
+
+    out_cond = cond(t, c)
+    out_uncond = cond(t, None)
+    # Exact bit-for-bit invariance at step 0 (matches time_mlp output alone)
+    assert torch.equal(out_cond, out_uncond)
+
+    # First backward pass still delivers nonzero finite gradients to topo_mlp[-1]
+    loss = out_cond.pow(2).sum()
+    loss.backward()
+    assert cond.topo_mlp[-1].weight.grad is not None
+    assert cond.topo_mlp[-1].bias.grad is not None
+    assert cond.topo_mlp[-1].weight.grad.abs().sum().item() > 0.0
+    assert cond.topo_mlp[-1].bias.grad.abs().sum().item() > 0.0
+
+
 def test_topo_conditioned_flow_net_translation_invariance_and_loss_grads():
     torch.manual_seed(0)
     model = TopoConditionedFlowNet(topo_dim=5, hidden_dim=32, num_layers=2, num_heads=4, cfg_drop_prob=0.5)
