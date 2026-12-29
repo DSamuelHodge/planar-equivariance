@@ -49,7 +49,7 @@ from planar_eq.domains.bio.fibrils import (
     extract_se3_protofilament_features,
     parse_pdb_ca_chains,
 )
-from planar_eq.topology.kauffman import encode_bundle_pool_braids, fibonacci_sphere
+from planar_eq.topology.kauffman import compile_braid_batch, encode_bundle_pool_braids, fibonacci_sphere
 
 ALL_FAMILIES = ["alpha_syn", "tau", "abeta", "tdp43", "iapp"]
 PILOT_FAMILIES = ["alpha_syn", "tau", "abeta"]
@@ -341,10 +341,12 @@ def main() -> None:
         accs = []
         oof_corr = [0.0] * len(samples)
         for f_idx, (tr, te) in enumerate(folds):
+            b_tr = compile_braid_batch([braids_all[i] for i in tr], num_strands=3) if mode != "se3_only" else []
+            b_te = compile_braid_batch([braids_all[i] for i in te], num_strands=3) if mode != "se3_only" else []
             acc, corr = _train_eval_fold_cls(
                 mode, qm, len(fams),
-                feat[tr], [braids_all[i] for i in tr], y_fam[tr],
-                feat[te], [braids_all[i] for i in te], y_fam[te],
+                feat[tr], b_tr, y_fam[tr],
+                feat[te], b_te, y_fam[te],
                 seed=f_idx,
             )
             accs.append(acc)
@@ -367,10 +369,12 @@ def main() -> None:
         oof_p = [0.0] * len(samples)
         oof_e = [0.0] * len(samples)
         for f_idx, (tr, te) in enumerate(folds):
+            b_tr = compile_braid_batch([braids_all[i] for i in tr], num_strands=3) if mode != "se3_only" else []
+            b_te = compile_braid_batch([braids_all[i] for i in te], num_strands=3) if mode != "se3_only" else []
             preds, errs, lg = _train_eval_fold_reg(
                 mode, qm,
-                feat[tr], [braids_all[i] for i in tr], y_twist[tr],
-                feat[te], [braids_all[i] for i in te], y_twist[te],
+                feat[tr], b_tr, y_twist[tr],
+                feat[te], b_te, y_twist[te],
                 seed=f_idx,
             )
             maes.append(sum(errs) / len(errs))

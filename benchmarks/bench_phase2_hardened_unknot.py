@@ -33,7 +33,7 @@ import torch.nn.functional as F
 
 from planar_eq.topology import (
     KauffmanBraidReadout,
-    encode_curve_pool_braids,
+    encode_curves_2strand_writhe_batch,
     fibonacci_sphere,
 )
 
@@ -139,13 +139,15 @@ def _train_eval_mlp(f_tr: torch.Tensor, y_tr: torch.Tensor, f_te: torch.Tensor, 
 
 def _train_eval_kauffman(
     q_mode: str,
-    b_tr,
+    wc_tr: Tuple[torch.Tensor, torch.Tensor],
     y_tr: torch.Tensor,
-    b_te,
+    wc_te: Tuple[torch.Tensor, torch.Tensor],
     y_te: torch.Tensor,
     epochs: int = 160,
     q_init_gamma: float = 0.6,
 ) -> Tuple[float, float, float | None]:
+    w_tr, c_tr_b = wc_tr
+    w_te, c_te_b = wc_te
     accs = []
     gammas = []
     for seed in (0, 1, 2):
@@ -153,7 +155,8 @@ def _train_eval_kauffman(
         m = KauffmanBraidReadout(2, 2, q_mode, q_init_gamma=q_init_gamma)  # type: ignore[arg-type]
         if not m.gamma.requires_grad and not m.log_r.requires_grad:
             with torch.no_grad():
-                ftr, fte = m.forward_features(b_tr), m.forward_features(b_te)
+                ftr = m.forward_features_from_writhe(w_tr, c_tr_b)
+                fte = m.forward_features_from_writhe(w_te, c_te_b)
             opt = torch.optim.Adam(m.head.parameters(), lr=0.04)
             for _ in range(epochs):
                 opt.zero_grad()
@@ -165,10 +168,12 @@ def _train_eval_kauffman(
             opt = torch.optim.Adam(m.parameters(), lr=0.04)
             for _ in range(epochs):
                 opt.zero_grad()
-                F.cross_entropy(m(b_tr), y_tr).backward()
+                ftr = m.forward_features_from_writhe(w_tr, c_tr_b)
+                F.cross_entropy(m.head(ftr), y_tr).backward()
                 opt.step()
             with torch.no_grad():
-                accs.append(float((m(b_te).argmax(-1) == y_te).double().mean().item()))
+                fte = m.forward_features_from_writhe(w_te, c_te_b)
+                accs.append(float((m.head(fte).argmax(-1) == y_te).double().mean().item()))
             gammas.append(float(m.gamma.item()))
     mu = sum(accs) / len(accs)
     sd = math.sqrt(sum((a - mu) ** 2 for a in accs) / len(accs))
@@ -198,12 +203,15 @@ def main() -> None:
 
     lk, kk = _mean_len_curv([c for c, y in zip(c_te, y_te) if y == 1])
     lu, ku = _mean_len_curv([c for c, y in zip(c_te, y_te) if y == 0])
-    b_tr = [encode_curve_pool_braids(c, dirs, closed=True, max_strands=2) for c in c_tr]
-    b_te = [encode_curve_pool_braids(c, dirs, closed=True, max_strands=2) for c in c_te]
-    mc_k = sum(sum(b.num_crossings for b in bs) / len(bs) for bs, y in zip(b_te, y_te) if y == 1) / (n_te // 2)
-    mc_u = sum(sum(b.num_crossings for b in bs) / len(bs) for bs, y in zip(b_te, y_te) if y == 0) / (n_te // 2)
-    mw_k = sum(sum(abs(b.writhe) for b in bs) / len(bs) for bs, y in zip(b_te, y_te) if y == 1) / (n_te // 2)
-    mw_u = sum(sum(abs(b.writhe) for b in bs) / len(bs) for bs, y in zip(b_te, y_te) if y == 0) / (n_te // 2)
+    wc_tr = encode_curves_2strand_writhe_batch(torch.stack(c_tr, dim=0), dirs, closed=True)
+    wc_te = encode_curves_2strand_writhe_batch(torch.stack(c_te, dim=0), dirs, closed=True)
+    w_te_t, cr_te_t = wc_te
+    k_mask = y_te == 1
+    u_mask = y_te == 0
+    mc_k = float(cr_te_t[k_mask].double().mean().item())
+    mc_u = float(cr_te_t[u_mask].double().mean().item())
+    mw_k = float(w_te_t[k_mask].abs().double().mean().item())
+    mw_u = float(w_te_t[u_mask].abs().double().mean().item())
     print(f"Diagnostics (test): L knot={lk:.4f} vs unknot={lu:.4f} | k knot={kk:.4f} vs unknot={ku:.4f}", flush=True)
     print(f"                    crossings knot={mc_k:.2f} vs unknot={mc_u:.2f} | |writhe| knot={mw_k:.2f} vs unknot={mw_u:.2f}\n", flush=True)
 
@@ -226,8 +234,8 @@ def main() -> None:
         mq = KauffmanBraidReadout(2, 2, "unit_circle", q_init_gamma=g_val)
         mq.gamma.requires_grad_(False)
         with torch.no_grad():
-            f1 = mq.forward_features(b_tr)
-            f2 = mq.forward_features(b_te)
+            f1 = mq.forward_features_from_writhe(*wc_tr)
+            f2 = mq.forward_features_from_writhe(*wc_te)
         # Keep full 5 features from first q, and the 4 trace features (skip crossing count dup) from rest
         feats_tr_list.append(f1 if idx == 0 else f1[:, :4])
         feats_te_list.append(f2 if idx == 0 else f2[:, :4])
@@ -241,7 +249,7 @@ def main() -> None:
         ("Kauffman q=unit_circle", "unit_circle"),
         ("Kauffman q=complex", "complex"),
     ]:
-        mu, sd, lg = _train_eval_kauffman(qm, b_tr, y_tr, b_te, y_te)
+        mu, sd, lg = _train_eval_kauffman(qm, wc_tr, y_tr, wc_te, y_te)
         g_str = f" | learned gamma={lg:.4f}" if lg is not None else ""
         print(f"  {label:<26} | {mu*100:5.1f}% +/- {sd*100:4.1f}%{g_str}", flush=True)
         results[label] = {"mean_acc": mu, "std_acc": sd, "learned_gamma": lg}

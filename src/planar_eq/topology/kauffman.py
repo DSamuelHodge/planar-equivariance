@@ -576,6 +576,140 @@ def encode_bundle_pool_braids(
     return [project_bundle_to_braid(curves, directions[m]) for m in range(directions.shape[0])]
 
 
+@dataclass(frozen=True)
+class CompiledBraidBatch:
+    """Precompiled braid-word multiplicity table + prefix trie for fast repeated evaluation.
+
+    Eliminates per-epoch word simplification, dictionary hashing, and redundant prefix
+    matrix multiplications during trainable-`q` optimization across 2-, 3-, and 4-strand braids.
+    """
+
+    num_strands: int
+    batch_size: int
+    unique_words: Tuple[Tuple[Tuple[int, int], ...], ...]
+    multiplicity: torch.Tensor        # (B, U) float64 on CPU
+    w_means: torch.Tensor             # (B,) float64 on CPU
+    c_means: torch.Tensor             # (B,) float64 on CPU
+    word_writhes: Tuple[int, ...]     # (U,)
+    max_abs_power: int
+    used_slots: Tuple[int, ...]
+    # BFS prefix trie: edges is list of (parent_node_idx, slot, power, child_node_idx)
+    trie_num_nodes: int
+    trie_levels: Tuple[Tuple[Tuple[int, int, int, int], ...], ...]
+    word_node_idx: Tuple[int, ...]    # (U,) maps unique word index -> trie node index
+
+
+def _simplify_braid_word(word: Sequence[Tuple[int, int]]) -> Tuple[Tuple[int, int], ...]:
+    stack: List[Tuple[int, int]] = []
+    for slot, pwr in word:
+        p = int(pwr)
+        if p == 0:
+            continue
+        if stack and stack[-1][0] == slot:
+            np = stack[-1][1] + p
+            if np == 0:
+                stack.pop()
+            else:
+                stack[-1] = (slot, np)
+        else:
+            stack.append((slot, p))
+    return tuple(stack)
+
+
+def compile_braid_batch(
+    projected_batch: Sequence[Sequence[ProjectedBraid]],
+    num_strands: int,
+) -> CompiledBraidBatch:
+    """Compile a batch of multi-view `ProjectedBraid` objects into a reusable `CompiledBraidBatch`."""
+    word_to_idx: dict[Tuple[Tuple[int, int], ...], int] = {}
+    unique_words: List[Tuple[Tuple[int, int], ...]] = []
+    B = len(projected_batch)
+    row_counts: List[dict[int, float]] = []
+    w_means = torch.zeros(B, dtype=torch.float64)
+    c_means = torch.zeros(B, dtype=torch.float64)
+
+    for b_idx, views in enumerate(projected_batch):
+        n_v = float(max(1, len(views)))
+        counts: dict[int, float] = {}
+        w_acc = 0.0
+        c_acc = 0.0
+        for pb in views:
+            simp = _simplify_braid_word(pb.crossings)
+            u_idx = word_to_idx.get(simp)
+            if u_idx is None:
+                u_idx = len(unique_words)
+                word_to_idx[simp] = u_idx
+                unique_words.append(simp)
+            counts[u_idx] = counts.get(u_idx, 0.0) + (1.0 / n_v)
+            w_acc += float(pb.writhe)
+            c_acc += float(pb.num_crossings)
+        row_counts.append(counts)
+        w_means[b_idx] = w_acc / n_v
+        c_means[b_idx] = c_acc / n_v
+
+    U = len(unique_words)
+    M = torch.zeros((B, U), dtype=torch.float64)
+    for b_idx, counts in enumerate(row_counts):
+        for u_idx, val in counts.items():
+            M[b_idx, u_idx] = val
+
+    # Build prefix trie over unique words so shared prefixes are multiplied once
+    children: List[dict[Tuple[int, int], int]] = [{}]
+    levels: List[List[Tuple[int, int, int, int]]] = []
+    word_node_idx: List[int] = []
+    max_abs = 0
+    used_slots_set: set[int] = set()
+    word_writhes: List[int] = []
+
+    for simp in unique_words:
+        cur = 0
+        w_sum = 0
+        for depth, (slot, pwr) in enumerate(simp):
+            w_sum += pwr
+            if abs(pwr) > max_abs:
+                max_abs = abs(pwr)
+            used_slots_set.add(slot)
+            key = (slot, pwr)
+            nxt = children[cur].get(key)
+            if nxt is None:
+                nxt = len(children)
+                children[cur][key] = nxt
+                children.append({})
+                while len(levels) <= depth:
+                    levels.append([])
+                levels[depth].append((cur, slot, pwr, nxt))
+            cur = nxt
+        word_node_idx.append(cur)
+        word_writhes.append(w_sum)
+
+    return CompiledBraidBatch(
+        num_strands=num_strands,
+        batch_size=B,
+        unique_words=tuple(unique_words),
+        multiplicity=M,
+        w_means=w_means,
+        c_means=c_means,
+        word_writhes=tuple(word_writhes),
+        max_abs_power=max_abs,
+        used_slots=tuple(sorted(used_slots_set)),
+        trie_num_nodes=len(children),
+        trie_levels=tuple(tuple(lv) for lv in levels),
+        word_node_idx=tuple(word_node_idx),
+    )
+
+
+def _embed_slot_op(op_4x4: torch.Tensor, slot: int, num_strands: int) -> torch.Tensor:
+    dim = 1 << num_strands
+    left = 1 << slot
+    right = 1 << (num_strands - 2 - slot)
+    res = op_4x4
+    if left > 1:
+        res = torch.kron(torch.eye(left, device=op_4x4.device, dtype=op_4x4.dtype), res)
+    if right > 1:
+        res = torch.kron(res, torch.eye(right, device=op_4x4.device, dtype=op_4x4.dtype))
+    return res.reshape(dim, dim)
+
+
 class KauffmanBraidReadout(nn.Module):
     """Differentiable Kauffman-bracket / Jones-polynomial readout over projected braids.
 
@@ -630,111 +764,143 @@ class KauffmanBraidReadout(nn.Module):
     def q(self) -> torch.Tensor:
         return _compute_q(self.log_r, self.gamma, self._base_q_mode)
 
-    def forward_features(self, projected_batch: Sequence[Sequence[ProjectedBraid]]) -> torch.Tensor:
+    def forward_features(
+        self,
+        projected_batch: Sequence[Sequence[ProjectedBraid]] | CompiledBraidBatch,
+    ) -> torch.Tensor:
         """Compute pooled topological feature vectors `(B, 5 or 6)` for a batch of multi-view braids.
 
-        Deduplicates unique braid words across the entire batch (cancelling adjacent
-        inverses and combining powers on the same slot while preserving exact writhe),
-        evaluates each unique quantum trace once, and aggregates via a single matmul.
+        Accepts either raw `Sequence[Sequence[ProjectedBraid]]` or a precompiled
+        `CompiledBraidBatch` from `compile_braid_batch`. Uses exact $U_q(\\mathfrak{sl}_2)$
+        representation-theory reductions:
+          - `num_strands == 2`: closed-form `O(1)` scalar eigenvalues (zero matrices/loops).
+          - `num_strands == 3`: pole-free `2x2` Schur-Weyl / Burau representation
+            ($V^{\\otimes 3} = V_{3/2} \\oplus 2 V_{1/2}$) over the prefix trie (`64x` smaller
+            than `8x8` matrices, zero division by `d`).
+          - `num_strands >= 4`: prefix-trie batched generator-power multiplication.
         """
+        compiled = (
+            projected_batch
+            if isinstance(projected_batch, CompiledBraidBatch)
+            else compile_braid_batch(projected_batch, self.num_strands)
+        )
         use_complex = self._base_q_mode != "real"
-        q, _, _, R, R_inv = build_uq_sl2_primitives(self.log_r, self.gamma, use_complex=use_complex)
-        A = _compute_A_branch_free(self.log_r, self.gamma, use_complex=use_complex)
-        d = -(q + 1.0 / q).to(dtype=R.dtype)
+        z = 0.5 * (torch.complex(self.log_r, self.gamma) if use_complex else self.log_r)
+        q = torch.exp(2.0 * z)
+        inv_q = torch.exp(-2.0 * z)
+        A = torch.exp(z)
+        d = -(q + inv_q)
         d_safe = d + torch.where(d.abs() < 1e-8, torch.full_like(d, 1e-8), torch.zeros_like(d))
 
-        def _simplify(word: Sequence[Tuple[int, int]]) -> Tuple[Tuple[int, int], ...]:
-            stack: List[Tuple[int, int]] = []
-            for slot, pwr in word:
-                p = int(pwr)
-                if p == 0:
-                    continue
-                if stack and stack[-1][0] == slot:
-                    np = stack[-1][1] + p
-                    if np == 0:
-                        stack.pop()
-                    else:
-                        stack[-1] = (slot, np)
-                else:
-                    stack.append((slot, p))
-            return tuple(stack)
+        B = compiled.batch_size
+        U = len(compiled.unique_words)
+        w_means = compiled.w_means.to(device=z.device, dtype=self.log_r.dtype)
+        c_means = compiled.c_means.to(device=z.device, dtype=self.log_r.dtype)
 
-        # Build multiplicity matrix M: (B, U) over unique simplified words
-        word_to_idx: dict[Tuple[Tuple[int, int], ...], int] = {}
-        unique_words: List[Tuple[Tuple[int, int], ...]] = []
-        B = len(projected_batch)
-        row_counts: List[dict[int, float]] = []
-        w_means = torch.zeros(B, device=R.device, dtype=self.log_r.dtype)
-        c_means = torch.zeros(B, device=R.device, dtype=self.log_r.dtype)
-
-        for b_idx, views in enumerate(projected_batch):
-            n_v = float(max(1, len(views)))
-            counts: dict[int, float] = {}
-            w_acc = 0.0
-            c_acc = 0.0
-            for pb in views:
-                simp = _simplify(pb.crossings)
-                u_idx = word_to_idx.get(simp)
-                if u_idx is None:
-                    u_idx = len(unique_words)
-                    word_to_idx[simp] = u_idx
-                    unique_words.append(simp)
-                counts[u_idx] = counts.get(u_idx, 0.0) + (1.0 / n_v)
-                w_acc += float(pb.writhe)
-                c_acc += float(pb.num_crossings)
-            row_counts.append(counts)
-            w_means[b_idx] = w_acc / n_v
-            c_means[b_idx] = c_acc / n_v
-
-        U = len(unique_words)
         if U == 0:
-            raw_m = torch.zeros(B, device=R.device, dtype=R.dtype)
-            norm_m = torch.zeros(B, device=R.device, dtype=R.dtype)
+            raw_m = torch.zeros(B, device=z.device, dtype=z.dtype)
+            norm_m = torch.zeros(B, device=z.device, dtype=z.dtype)
         else:
-            M = torch.zeros((B, U), device=R.device, dtype=R.dtype)
-            for b_idx, counts in enumerate(row_counts):
-                for u_idx, val in counts.items():
-                    M[b_idx, u_idx] = val
+            M = compiled.multiplicity.to(device=z.device, dtype=z.dtype)
+            writhes_t = torch.tensor(compiled.word_writhes, device=z.device, dtype=torch.long)
+            wf = writhes_t.to(dtype=self.log_r.dtype)
+            sgn = torch.where((writhes_t & 1) == 0, torch.ones_like(wf), -torch.ones_like(wf))
 
-            raw_list = []
-            norm_list = []
-            # For 2-strand braids, reuse incremental R powers instead of re-applying from scratch
             if self.num_strands == 2:
-                # Every simplified word is either () or ((0, k),)
-                tr_map: dict[int, Tuple[torch.Tensor, torch.Tensor]] = {}
-                max_abs = max((abs(w[0][1]) for w in unique_words if w), default=0)
-                k1 = torch.stack([-q, -1.0 / q]).to(dtype=R.dtype)
-                wq = torch.kron(k1, k1)
+                # Exact O(1) closed form: R has eigenvalues A (mult 3, q-dim d^2-1) and -A^-3 (mult 1, q-dim 1)
+                qdim_trip = d * d - 1.0
+                raw_vec = qdim_trip * torch.exp(wf * z) + sgn * torch.exp(-3.0 * wf * z)
+                norm_vec = (sgn * qdim_trip * torch.exp(-2.0 * wf * z) + torch.exp(-6.0 * wf * z)) / d_safe
+            elif self.num_strands == 3:
+                # Exact pole-free 2x2 Schur-Weyl / TL_3 representation (V^3 = V_{3/2} + 2 V_{1/2})
+                # e1 = [[d, 1], [0, 0]], e2 = [[0, 0], [1, d]] satisfy e_i^2=d e_i, e1 e2 e1=e1 holomorphically.
+                zero = torch.zeros_like(d)
+                one = torch.ones_like(d)
+                I2 = torch.eye(2, device=z.device, dtype=z.dtype)
+                e1 = torch.stack([torch.stack([d, one]), torch.stack([zero, zero])])
+                e2 = torch.stack([torch.stack([zero, zero]), torch.stack([one, d])])
+                Ai = torch.exp(-z)
+                lam_p = -torch.exp(-3.0 * z)
+                lam_n = -torch.exp(3.0 * z)
+
+                # Pole-free power recurrence for R_k^p = A^p I + c_p e_k (zero division by d!)
+                c_pows: dict[int, torch.Tensor] = {0: zero}
+                if compiled.max_abs_power >= 1:
+                    cp = Ai
+                    cn = A
+                    c_pows[1] = cp
+                    c_pows[-1] = cn
+                    lp_acc = lam_p
+                    ln_acc = lam_n
+                    for p in range(2, compiled.max_abs_power + 1):
+                        cp = A * cp + lp_acc * Ai
+                        cn = Ai * cn + ln_acc * A
+                        c_pows[p] = cp
+                        c_pows[-p] = cn
+                        lp_acc = lp_acc * lam_p
+                        ln_acc = ln_acc * lam_n
+
+                gen_ops2: dict[Tuple[int, int], torch.Tensor] = {}
+                for lv in compiled.trie_levels:
+                    for _, slot, pwr, _ in lv:
+                        key = (slot, pwr)
+                        if key not in gen_ops2:
+                            ek = e1 if slot == 0 else e2
+                            gen_ops2[key] = torch.exp(float(pwr) * z) * I2 + c_pows[pwr] * ek
+
+                nodes2: List[Optional[torch.Tensor]] = [None] * compiled.trie_num_nodes
+                nodes2[0] = I2
+                for lv in compiled.trie_levels:
+                    parents = torch.stack([nodes2[e[0]] for e in lv], dim=0)  # type: ignore[arg-type]
+                    gens = torch.stack([gen_ops2[(e[1], e[2])] for e in lv], dim=0)
+                    prods = torch.bmm(gens, parents)
+                    for row_i, e in enumerate(lv):
+                        nodes2[e[3]] = prods[row_i]
+
+                w_mats2 = torch.stack([nodes2[ni] for ni in compiled.word_node_idx], dim=0)  # type: ignore[arg-type]
+                tr_half = w_mats2[:, 0, 0] + w_mats2[:, 1, 1]
+                qdim_32 = d * d * d - 2.0 * d
+                raw_vec = qdim_32 * torch.exp(wf * z) + d * tr_half
+                norm_vec = (raw_vec * (sgn * torch.exp(-3.0 * wf * z))) / d_safe
+            else:
+                # General m-strand (m >= 4) prefix-trie evaluation with cached generator powers
+                _, _, _, R, R_inv = build_uq_sl2_primitives(self.log_r, self.gamma, use_complex=use_complex)
+                k1 = torch.stack([-q, -inv_q]).to(dtype=R.dtype)
+                wq = k1
+                for _ in range(self.num_strands - 1):
+                    wq = torch.kron(wq, k1)
                 R_mat = R.reshape(4, 4)
                 Ri_mat = R_inv.reshape(4, 4)
+                dim = 1 << self.num_strands
                 eye4 = torch.eye(4, device=R.device, dtype=R.dtype)
-                tr_map[0] = ((wq * eye4.diagonal()).sum(), (wq * eye4.diagonal()).sum() / d_safe)
-                cur_p = eye4
-                cur_n = eye4
-                for step in range(1, max_abs + 1):
-                    cur_p = R_mat @ cur_p
-                    rp = (wq * cur_p.diagonal()).sum()
-                    tr_map[step] = (rp, (rp * ((-A ** 3) ** (-step))) / d_safe)
-                    cur_n = Ri_mat @ cur_n
-                    rn = (wq * cur_n.diagonal()).sum()
-                    tr_map[-step] = (rn, (rn * ((-A ** 3) ** step)) / d_safe)
-                for simp in unique_words:
-                    k_pow = simp[0][1] if simp else 0
-                    r_t, n_t = tr_map[k_pow]
-                    raw_list.append(r_t)
-                    norm_list.append(n_t)
-            else:
-                for simp in unique_words:
-                    raw_t = kauffman_quantum_trace(
-                        simp, self.num_strands, q, A, R, R_inv, normalize_writhe=False
-                    )
-                    writhe = sum(int(p) for _, p in simp)
-                    norm_t = (raw_t * ((-A ** 3) ** (-writhe))) / d_safe
-                    raw_list.append(raw_t)
-                    norm_list.append(norm_t)
+                r_pows: dict[int, torch.Tensor] = {0: eye4}
+                cp, cn = eye4, eye4
+                for p in range(1, compiled.max_abs_power + 1):
+                    cp = R_mat @ cp
+                    cn = Ri_mat @ cn
+                    r_pows[p] = cp
+                    r_pows[-p] = cn
 
-            raw_vec = torch.stack(raw_list, dim=0)
-            norm_vec = torch.stack(norm_list, dim=0)
+                gen_ops: dict[Tuple[int, int], torch.Tensor] = {}
+                for lv in compiled.trie_levels:
+                    for _, slot, pwr, _ in lv:
+                        k = (slot, pwr)
+                        if k not in gen_ops:
+                            gen_ops[k] = _embed_slot_op(r_pows[pwr], slot, self.num_strands)
+
+                nodes: List[Optional[torch.Tensor]] = [None] * compiled.trie_num_nodes
+                nodes[0] = torch.eye(dim, device=R.device, dtype=R.dtype)
+                for lv in compiled.trie_levels:
+                    parents = torch.stack([nodes[e[0]] for e in lv], dim=0)  # type: ignore[arg-type]
+                    gens = torch.stack([gen_ops[(e[1], e[2])] for e in lv], dim=0)
+                    prods = torch.bmm(gens, parents)
+                    for row_i, e in enumerate(lv):
+                        nodes[e[3]] = prods[row_i]
+
+                word_mats = torch.stack([nodes[ni] for ni in compiled.word_node_idx], dim=0)  # type: ignore[arg-type]
+                raw_vec = (word_mats.diagonal(dim1=-2, dim2=-1) * wq.unsqueeze(0)).sum(dim=-1)
+                norm_vec = (raw_vec * (sgn * torch.exp(-3.0 * wf * z))) / d_safe
+
             raw_m = M @ raw_vec
             norm_m = M @ norm_vec
 
@@ -752,63 +918,31 @@ class KauffmanBraidReadout(nn.Module):
         writhes: torch.Tensor,
         crossings: torch.Tensor,
     ) -> torch.Tensor:
-        """Vectorized 2-strand Kauffman readout directly from ``(writhes, crossings): (B, M)``.
+        """Exact `O(1)` closed-form 2-strand Kauffman readout from `(writhes, crossings): (B, M)`.
 
-        Since ``B_2 ≅ Z`` is abelian, every simplified 2-strand braid word is uniquely
-        determined by its integer writhe. Zero Python dicts or per-curve loops; preserves
-        exact autograd into ``log_r`` and ``gamma``.
+        Since `B_2 ≅ Z` is abelian and `R` has eigenvalues `A` (mult 3, q-dim `d^2 - 1`) and
+        `-A^-3` (mult 1, q-dim 1), every 2-strand quantum trace evaluates in closed form with
+        zero matrices, zero loops, and exact branch-cut-free autograd into `log_r` and `gamma`.
         """
         if self.num_strands != 2:
             raise ValueError(
                 f"forward_features_from_writhe requires num_strands=2, got {self.num_strands}."
             )
         use_complex = self._base_q_mode != "real"
-        q, _, _, R, R_inv = build_uq_sl2_primitives(self.log_r, self.gamma, use_complex=use_complex)
-        A = _compute_A_branch_free(self.log_r, self.gamma, use_complex=use_complex)
-        d = -(q + 1.0 / q).to(dtype=R.dtype)
+        z = 0.5 * (torch.complex(self.log_r, self.gamma) if use_complex else self.log_r)
+        d = -(torch.exp(2.0 * z) + torch.exp(-2.0 * z))
         d_safe = d + torch.where(d.abs() < 1e-8, torch.full_like(d, 1e-8), torch.zeros_like(d))
+        qdim_trip = d * d - 1.0
 
-        w_long = writhes.to(device=R.device, dtype=torch.long)
-        max_abs = int(w_long.abs().max().item()) if w_long.numel() > 0 else 0
+        w_long = writhes.to(device=z.device, dtype=torch.long)
+        wf = w_long.to(dtype=self.log_r.dtype)
+        sgn = torch.where((w_long & 1) == 0, torch.ones_like(wf), -torch.ones_like(wf))
 
-        k1 = torch.stack([-q, -1.0 / q]).to(dtype=R.dtype)
-        wq = torch.kron(k1, k1)
-        R_mat = R.reshape(4, 4)
-        Ri_mat = R_inv.reshape(4, 4)
-        eye4 = torch.eye(4, device=R.device, dtype=R.dtype)
+        raw_m = (qdim_trip * torch.exp(wf * z) + sgn * torch.exp(-3.0 * wf * z)).mean(dim=-1)
+        norm_m = ((sgn * qdim_trip * torch.exp(-2.0 * wf * z) + torch.exp(-6.0 * wf * z)) / d_safe).mean(dim=-1)
 
-        tr0 = (wq * eye4.diagonal()).sum()
-        pos_raw = [tr0]
-        pos_nrm = [tr0 / d_safe]
-        neg_raw: List[torch.Tensor] = []
-        neg_nrm: List[torch.Tensor] = []
-        cur_p = eye4
-        cur_n = eye4
-        tw_p = (-A ** 3) ** (-1)
-        tw_n = (-A ** 3)
-        acc_tw_p = torch.ones_like(tw_p)
-        acc_tw_n = torch.ones_like(tw_n)
-        for _ in range(1, max_abs + 1):
-            cur_p = R_mat @ cur_p
-            acc_tw_p = acc_tw_p * tw_p
-            rp = (wq * cur_p.diagonal()).sum()
-            pos_raw.append(rp)
-            pos_nrm.append((rp * acc_tw_p) / d_safe)
-
-            cur_n = Ri_mat @ cur_n
-            acc_tw_n = acc_tw_n * tw_n
-            rn = (wq * cur_n.diagonal()).sum()
-            neg_raw.append(rn)
-            neg_nrm.append((rn * acc_tw_n) / d_safe)
-
-        raw_tbl = torch.stack(list(reversed(neg_raw)) + pos_raw, dim=0)
-        nrm_tbl = torch.stack(list(reversed(neg_nrm)) + pos_nrm, dim=0)
-        idx = w_long + max_abs
-        raw_m = raw_tbl[idx].mean(dim=-1)
-        norm_m = nrm_tbl[idx].mean(dim=-1)
-
-        c_means = crossings.to(device=R.device, dtype=self.log_r.dtype).mean(dim=-1)
-        w_means = w_long.to(dtype=self.log_r.dtype).mean(dim=-1)
+        c_means = crossings.to(device=z.device, dtype=self.log_r.dtype).mean(dim=-1)
+        w_means = wf.mean(dim=-1)
         if torch.is_complex(raw_m):
             cols = [raw_m.real, raw_m.imag, norm_m.real, norm_m.imag, c_means]
         else:

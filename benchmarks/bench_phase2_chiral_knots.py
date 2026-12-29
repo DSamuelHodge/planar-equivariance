@@ -29,8 +29,9 @@ import torch.nn.functional as F
 
 from planar_eq.topology import (
     KauffmanBraidReadout,
+    compile_braid_batch,
     encode_bundle_pool_braids,
-    encode_curve_pool_braids,
+    encode_curves_2strand_writhe_batch,
     fibonacci_sphere,
     kauffman_quantum_trace,
 )
@@ -144,7 +145,7 @@ def _train_eval_cls(
     epochs: int = 160,
     lr: float = 0.04,
 ) -> Tuple[float, float | None]:
-    # Cache detached braid features when q is frozen (exact equivalence, ~50x faster!)
+    is_wc = isinstance(model, KauffmanBraidReadout) and isinstance(x_tr, tuple)
     frozen_braid = (
         isinstance(model, KauffmanBraidReadout)
         and not model.log_r.requires_grad
@@ -152,13 +153,12 @@ def _train_eval_cls(
     )
     if frozen_braid:
         with torch.no_grad():
-            f_tr = model.forward_features(x_tr)
-            f_te = model.forward_features(x_te)
+            f_tr = model.forward_features_from_writhe(*x_tr) if is_wc else model.forward_features(x_tr)
+            f_te = model.forward_features_from_writhe(*x_te) if is_wc else model.forward_features(x_te)
         opt = torch.optim.Adam(model.head.parameters(), lr=lr)
         for _ in range(epochs):
             opt.zero_grad()
-            loss = F.cross_entropy(model.head(f_tr), y_tr)
-            loss.backward()
+            F.cross_entropy(model.head(f_tr), y_tr).backward()
             opt.step()
         with torch.no_grad():
             acc = float((model.head(f_te).argmax(dim=-1) == y_te).double().mean().item())
@@ -167,13 +167,12 @@ def _train_eval_cls(
     opt = torch.optim.Adam(model.parameters(), lr=lr)
     for _ in range(epochs):
         opt.zero_grad()
-        logits = model(x_tr)
-        loss = F.cross_entropy(logits, y_tr)
-        loss.backward()
+        logits = model.head(model.forward_features_from_writhe(*x_tr)) if is_wc else model(x_tr)
+        F.cross_entropy(logits, y_tr).backward()
         opt.step()
     with torch.no_grad():
-        pred = model(x_te).argmax(dim=-1)
-        acc = float((pred == y_te).double().mean().item())
+        logits_te = model.head(model.forward_features_from_writhe(*x_te)) if is_wc else model(x_te)
+        acc = float((logits_te.argmax(dim=-1) == y_te).double().mean().item())
     q_gamma = float(model.gamma.item()) if hasattr(model, "gamma") and model.gamma.requires_grad else None
     return acc, q_gamma
 
@@ -245,8 +244,8 @@ def run_task_a_trefoil(dirs: torch.Tensor) -> dict:
     curves_te = [_make_trefoil(40, 1 if i % 2 == 0 else -1, rng) for i in range(n_te)]
     y_te = torch.tensor([1 if i % 2 == 0 else 0 for i in range(n_te)], dtype=torch.long)
 
-    braids_tr = [encode_curve_pool_braids(c, dirs, closed=True, max_strands=2) for c in curves_tr]
-    braids_te = [encode_curve_pool_braids(c, dirs, closed=True, max_strands=2) for c in curves_te]
+    braids_tr = encode_curves_2strand_writhe_batch(torch.stack(curves_tr, dim=0), dirs, closed=True)
+    braids_te = encode_curves_2strand_writhe_batch(torch.stack(curves_te, dim=0), dirs, closed=True)
     o3_tr = torch.stack([_curve_local_features(c, True, False) for c in curves_tr])
     o3_te = torch.stack([_curve_local_features(c, True, False) for c in curves_te])
     se3_tr = torch.stack([_curve_local_features(c, True, True) for c in curves_tr])
@@ -284,8 +283,8 @@ def run_task_b_bundle_twist(dirs: torch.Tensor) -> dict:
     y_tr = tw_tr / math.pi
     y_te = tw_te / math.pi
 
-    braids_tr = [encode_bundle_pool_braids(b, dirs) for b in b_tr]
-    braids_te = [encode_bundle_pool_braids(b, dirs) for b in b_te]
+    braids_tr = compile_braid_batch([encode_bundle_pool_braids(b, dirs) for b in b_tr], num_strands=3)
+    braids_te = compile_braid_batch([encode_bundle_pool_braids(b, dirs) for b in b_te], num_strands=3)
     o3_tr = torch.stack([_bundle_local_features(b, False) for b in b_tr])
     o3_te = torch.stack([_bundle_local_features(b, False) for b in b_te])
     se3_tr = torch.stack([_bundle_local_features(b, True) for b in b_tr])
@@ -328,8 +327,8 @@ def run_task_c_knot_unknot(dirs: torch.Tensor) -> dict:
     c_te = [p[0] for p in pairs_te]
     y_te = torch.tensor([p[1] for p in pairs_te], dtype=torch.long)
 
-    braids_tr = [encode_curve_pool_braids(c, dirs, closed=True, max_strands=2) for c in c_tr]
-    braids_te = [encode_curve_pool_braids(c, dirs, closed=True, max_strands=2) for c in c_te]
+    braids_tr = encode_curves_2strand_writhe_batch(torch.stack(c_tr, dim=0), dirs, closed=True)
+    braids_te = encode_curves_2strand_writhe_batch(torch.stack(c_te, dim=0), dirs, closed=True)
     o3_tr = torch.stack([_curve_local_features(c, True, False) for c in c_tr])
     o3_te = torch.stack([_curve_local_features(c, True, False) for c in c_te])
     se3_tr = torch.stack([_curve_local_features(c, True, True) for c in c_tr])

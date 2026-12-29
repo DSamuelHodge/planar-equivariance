@@ -29,7 +29,7 @@ sys.path.insert(0, str(ROOT))
 
 from scripts.fetch_phase3_pdbs import fetch_all
 from planar_eq.domains.bio.fibrils import HybridSE3KauffmanNet, parse_pdb_ca_chains
-from planar_eq.topology.kauffman import encode_bundle_pool_braids, fibonacci_sphere
+from planar_eq.topology.kauffman import compile_braid_batch, encode_bundle_pool_braids, fibonacci_sphere
 
 # Kyte-Doolittle hydropathy proxy for sequence-register compatibility
 KD = {
@@ -232,8 +232,8 @@ def main() -> None:
     tr = list(range(30))
     te = list(range(30, 48))
     se3_tr, se3_te = _zscore(se3_all[tr], se3_all[te])
-    b_tr = [braids_all[i] for i in tr]
-    b_te = [braids_all[i] for i in te]
+    b_tr = compile_braid_batch([braids_all[i] for i in tr], num_strands=2)
+    b_te = compile_braid_batch([braids_all[i] for i in te], num_strands=2)
 
     configs = [
         ("SE(3) only", "se3_only", "fixed_1"),
@@ -258,15 +258,30 @@ def main() -> None:
                 q_init_gamma=0.6,
                 hidden_dim=24,
             )
-            opt = torch.optim.Adam(model.parameters(), lr=0.03)
-            for _ in range(140):
-                opt.zero_grad()
-                pred = model(se3_tr, b_tr).squeeze(-1)
-                loss = _pairwise_ranking_loss(pred, y_score[tr])
-                loss.backward()
-                opt.step()
-            with torch.no_grad():
-                pred_te = model(se3_te, b_te).squeeze(-1)
+            frozen_q = model.kauffman is None or (not model.kauffman.log_r.requires_grad and not model.kauffman.gamma.requires_grad)
+            if frozen_q and model.kauffman is not None:
+                with torch.no_grad():
+                    k_tr = model.kauffman.forward_features(b_tr)
+                    k_te = model.kauffman.forward_features(b_te)
+                x_tr = k_tr if mode == "kauffman_only" else torch.cat([se3_tr, k_tr], dim=-1)
+                x_te = k_te if mode == "kauffman_only" else torch.cat([se3_te, k_te], dim=-1)
+                opt = torch.optim.Adam(model.fusion.parameters(), lr=0.03)
+                for _ in range(140):
+                    opt.zero_grad()
+                    _pairwise_ranking_loss(model.fusion(x_tr).squeeze(-1), y_score[tr]).backward()
+                    opt.step()
+                with torch.no_grad():
+                    pred_te = model.fusion(x_te).squeeze(-1)
+            else:
+                opt = torch.optim.Adam(model.parameters(), lr=0.03)
+                for _ in range(140):
+                    opt.zero_grad()
+                    pred = model(se3_tr, b_tr).squeeze(-1)
+                    loss = _pairwise_ranking_loss(pred, y_score[tr])
+                    loss.backward()
+                    opt.step()
+                with torch.no_grad():
+                    pred_te = model(se3_te, b_te).squeeze(-1)
             sp, pw, enr = _eval_ranking(pred_te, y_score[te], y_label[te])
             sps.append(sp)
             pws.append(pw)

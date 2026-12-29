@@ -42,7 +42,7 @@
     "Kauffman q=complex": {
       "mean_acc": 0.9916666666666667,
       "std_acc": 0.011785113019775802,
-      "learned_gamma": 0.5331260485392052
+      "learned_gamma": 0.5331260485392025
     }
   }
 }

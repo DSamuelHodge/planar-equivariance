@@ -23,24 +23,24 @@
       "top5_enrichment": 1.8
     },
     "Hybrid + q=1 (frozen)": {
-      "spearman": 0.9779841761265908,
+      "spearman": 0.9752321981424147,
       "pairwise_acc": 1.0,
       "top5_enrichment": 1.8
     },
     "Hybrid + q=pi/3 (frozen)": {
-      "spearman": 0.9766081871345028,
-      "pairwise_acc": 1.0,
+      "spearman": 0.9745442036463707,
+      "pairwise_acc": 0.9975845410628019,
       "top5_enrichment": 1.8
     },
     "Hybrid + q=unit_circle": {
-      "spearman": 0.9745442036463707,
+      "spearman": 0.9717922256621946,
       "pairwise_acc": 0.9951690821256038,
       "top5_enrichment": 1.8
     },
     "Kauffman only (unit_circle)": {
-      "spearman": 0.2934296525627795,
-      "pairwise_acc": 0.5579710144927535,
-      "top5_enrichment": 1.2000000000000002
+      "spearman": 0.2996216030271757,
+      "pairwise_acc": 0.5628019323671497,
+      "top5_enrichment": 1.0000000000000002
     }
   }
 }
