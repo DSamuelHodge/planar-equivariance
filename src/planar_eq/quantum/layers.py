@@ -7,6 +7,7 @@ from typing import List, Literal, Optional, Sequence, Tuple
 
 import torch
 import torch.nn as nn
+import torch.nn.functional as F
 
 from planar_eq.quantum.primitives import (
     BraidedFactorization,
@@ -182,10 +183,14 @@ class QuantumScalarGate(nn.Module):
         cap_c = cap.to(common_dtype) if cap.dtype != common_dtype else cap
 
         # Linear q-trace invariant: (B, C) — strictly U_q(sl_2)-invariant for all q in C^x
-        s1 = torch.einsum("bnij,ij->bn", h_c, cap_c)
+        B, C = h_c.shape[0], h_c.shape[1]
+        s1 = torch.matmul(h_c.reshape(B, C, 4), cap_c.reshape(4))
         if self.use_quadratic:
-            # Quadratic nested-cap pairing: (B, C) (K-invariant for all q; E/F-exact only at q=1)
-            s2 = torch.einsum("bnij,bnkl,il,jk->bn", h_c, h_c, cap_c, cap_c)
+            # Quadratic nested-cap pairing via tr((H cap)(H cap^T)): exact match to
+            # einsum("bnij,bnkl,il,jk->bn", h_c, h_c, cap_c, cap_c) with far lower FLOPs.
+            m_a = torch.matmul(h_c, cap_c)
+            m_b = torch.matmul(h_c, cap_c.transpose(-2, -1))
+            s2 = (m_a * m_b.transpose(-2, -1)).sum(dim=(-2, -1))
             feats = torch.cat([s1, s2], dim=-1)
         else:
             feats = s1
@@ -200,7 +205,7 @@ class QuantumScalarGate(nn.Module):
             return gate.unsqueeze(-1).unsqueeze(-1) * h_c
 
         proj = self.proj.to(common_dtype) if self.proj.dtype != common_dtype else self.proj
-        gate_pre = torch.einsum("oi,bi->bo", proj, feats)
+        gate_pre = F.linear(feats, proj)
         if self.gate_mode == "bilinear":
             return h_c + gate_pre.unsqueeze(-1).unsqueeze(-1) * h_c
 
@@ -316,12 +321,16 @@ class QuantumPlanarLinear(nn.Module):
         common_dtype = torch.promote_types(self.weight.dtype, cap.dtype)
         w = self.weight.to(common_dtype) if self.weight.dtype != common_dtype else self.weight
 
+        B = x.shape[0]
         out: Optional[torch.Tensor] = None
         for idx, fac in enumerate(self.basis):
             d_x = apply_braided_factorization(fac, x, cap, cup, R, R_inv, A=A)
             if d_x.dtype != common_dtype:
                 d_x = d_x.to(common_dtype)
-            term = torch.einsum("oi,bi...->bo...", w[idx], d_x)
+            sp = d_x.shape[2:]
+            term = torch.matmul(w[idx], d_x.reshape(B, self.in_channels, -1)).reshape(
+                B, self.out_channels, *sp
+            )
             out = term if out is None else (out + term)
 
         assert out is not None

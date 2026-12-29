@@ -231,6 +231,9 @@ def apply_braid(
 
     ndim = h.ndim
     applied_any = False
+    R_mat = R_cast.reshape(4, 4)
+    Ri_mat = R_inv_cast.reshape(4, 4)
+    op_cache: Dict[int, torch.Tensor] = {1: R_cast, -1: R_inv_cast}
     for slot, power in word:
         if power == 0:
             continue
@@ -249,11 +252,14 @@ def apply_braid(
                 f"Braid slot {slot} expects spatial dimensions (2, 2) at axes ({a}, {b}), "
                 f"got ({h.shape[a]}, {h.shape[b]})."
             )
-        op = R_cast if power > 0 else R_inv_cast
+        op = op_cache.get(power)
+        if op is None:
+            base = R_mat if power > 0 else Ri_mat
+            op = torch.matrix_power(base, abs(power)).reshape(2, 2, 2, 2)
+            op_cache[power] = op
         perm = list(range(0, a)) + [ndim - 2, ndim - 1] + list(range(a, ndim - 2))
-        for _ in range(abs(power)):
-            h = torch.tensordot(h, op, dims=([a, b], [2, 3])).permute(*perm)
-            applied_any = True
+        h = torch.tensordot(h, op, dims=([a, b], [2, 3])).permute(*perm)
+        applied_any = True
 
     return h.contiguous() if applied_any else h
 
@@ -314,12 +320,13 @@ def quantum_planar_mult(
                 f"num_bottom_pairs={planar.num_bottom_pairs} requires at least {required_spatial} "
                 f"spatial axes, but x has only {h.ndim - 1}."
             )
+        cap_vec = cap_cast.reshape(4)
         for _ in range(planar.num_bottom_pairs):
             if h.shape[-2] != 2 or h.shape[-1] != 2:
                 raise ValueError(
                     f"Bottom cap contraction expects trailing spatial dims (2, 2), got {tuple(h.shape[-2:])}."
                 )
-            h = torch.einsum("...ij,ij->...", h, cap_cast)
+            h = torch.matmul(h.reshape(*h.shape[:-2], 4), cap_vec)
 
     # Top cup insertions
     if planar.top_pair_slots:
@@ -330,7 +337,7 @@ def quantum_planar_mult(
                     f"top_pair_slot {slot} out of bounds for current spatial rank {max_slot}."
                 )
             # Outer product appends (2, 2) at the end, then move into (slot + 1, slot + 2)
-            h = torch.einsum("...,ij->...ij", h, cup_cast)
+            h = h.unsqueeze(-1).unsqueeze(-1) * cup_cast
             ndim = h.ndim
             perm = list(range(0, slot + 1)) + [ndim - 2, ndim - 1] + list(range(slot + 1, ndim - 2))
             h = h.permute(*perm)

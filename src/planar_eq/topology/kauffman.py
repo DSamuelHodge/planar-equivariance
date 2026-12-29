@@ -320,6 +320,112 @@ def kauffman_quantum_trace(
     return (raw * twist) / d_safe
 
 
+def precompute_right_handed_frames(
+    directions: torch.Tensor,
+) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Vectorized right-handed orthonormal frames ``(U, V, D)`` for ``directions: (M, 3)``.
+
+    Zero host-device ``.item()`` syncs; matches ``right_handed_frame`` identically for every row.
+    """
+    d = directions / directions.norm(dim=-1, keepdim=True).clamp(min=1e-12)
+    z_ref = torch.zeros_like(d)
+    z_ref[:, 2] = 1.0
+    x_ref = torch.zeros_like(d)
+    x_ref[:, 0] = 1.0
+    use_x = (d[:, 2].abs() > 0.9).unsqueeze(-1)
+    ref = torch.where(use_x, x_ref, z_ref)
+    u = torch.linalg.cross(ref, d, dim=-1)
+    u = u / u.norm(dim=-1, keepdim=True).clamp(min=1e-12)
+    v = torch.linalg.cross(d, u, dim=-1)
+    v = v / v.norm(dim=-1, keepdim=True).clamp(min=1e-12)
+    return u, v, d
+
+
+def encode_curves_2strand_writhe_batch(
+    curves: torch.Tensor,
+    directions: torch.Tensor,
+    closed: bool = False,
+    eps: float = 1e-9,
+    frames: Optional[Tuple[torch.Tensor, torch.Tensor, torch.Tensor]] = None,
+) -> Tuple[torch.Tensor, torch.Tensor]:
+    """Fully vectorized 2D crossing/writhe projection across ``(B, M)`` curves x directions.
+
+    Args:
+        curves:     ``(B, N, 3)`` 3D curves on CPU or CUDA.
+        directions: ``(M, 3)`` viewing directions.
+        closed:     If True, closes the loop from node ``N-1`` to node ``0``.
+        eps:        Transverse intersection tolerance.
+        frames:     Optional precomputed ``(U, V, D)`` from ``precompute_right_handed_frames``.
+
+    Returns:
+        ``(writhes, crossings)`` integer tensors of shape ``(B, M)`` on ``curves.device``.
+    """
+    if curves.ndim != 3 or curves.shape[-1] != 3:
+        raise ValueError(f"Expected curves of shape (B, N, 3), got {tuple(curves.shape)}.")
+    B, N, _ = curves.shape
+    M = directions.shape[0]
+    if N < 4:
+        z = torch.zeros((B, M), device=curves.device, dtype=torch.long)
+        return z, z.clone()
+
+    if frames is None:
+        U, V, D = precompute_right_handed_frames(
+            directions.to(device=curves.device, dtype=curves.dtype)
+        )
+    else:
+        U, V, D = (
+            frames[0].to(device=curves.device, dtype=curves.dtype),
+            frames[1].to(device=curves.device, dtype=curves.dtype),
+            frames[2].to(device=curves.device, dtype=curves.dtype),
+        )
+
+    # Project all curves onto all M frames in 3 BLAS matmuls: (B, M, N)
+    x = torch.einsum("bni,mi->bmn", curves, U)
+    y = torch.einsum("bni,mi->bmn", curves, V)
+    z = torch.einsum("bni,mi->bmn", curves, D)
+
+    if closed:
+        x0, x1 = x, torch.roll(x, -1, dims=-1)
+        y0, y1 = y, torch.roll(y, -1, dims=-1)
+        z0, z1 = z, torch.roll(z, -1, dims=-1)
+        num_seg = N
+    else:
+        x0, x1 = x[:, :, :-1], x[:, :, 1:]
+        y0, y1 = y[:, :, :-1], y[:, :, 1:]
+        z0, z1 = z[:, :, :-1], z[:, :, 1:]
+        num_seg = N - 1
+
+    # Segment pair indices (i, j) with j >= i + 2 (excluding wrap-adjacent (0, N-1) when closed)
+    ii, jj = torch.triu_indices(num_seg, num_seg, offset=2, device=curves.device)
+    if closed:
+        keep = ~((ii == 0) & (jj == num_seg - 1))
+        ii, jj = ii[keep], jj[keep]
+
+    ax0, ax1 = x0[:, :, ii], x1[:, :, ii]
+    ay0, ay1 = y0[:, :, ii], y1[:, :, ii]
+    az0, az1 = z0[:, :, ii], z1[:, :, ii]
+    bx0, bx1 = x0[:, :, jj], x1[:, :, jj]
+    by0, by1 = y0[:, :, jj], y1[:, :, jj]
+    bz0, bz1 = z0[:, :, jj], z1[:, :, jj]
+
+    dax, day = ax1 - ax0, ay1 - ay0
+    dbx, dby = bx1 - bx0, by1 - by0
+    denom = dax * dby - day * dbx
+    dx, dy = bx0 - ax0, by0 - ay0
+    valid_d = denom.abs() >= eps
+    denom_s = torch.where(valid_d, denom, torch.ones_like(denom))
+    t = (dx * dby - dy * dbx) / denom_s
+    s = (dx * day - dy * dax) / denom_s
+    hit = valid_d & (t > eps) & (t < 1.0 - eps) & (s > eps) & (s < 1.0 - eps)
+
+    za = az0 + t * (az1 - az0)
+    zb = bz0 + s * (bz1 - bz0)
+    sign = torch.where((denom * (za - zb)) > 0.0, 1, -1)
+    writhe = (sign * hit.to(sign.dtype)).sum(dim=-1).to(torch.long)
+    crossings = hit.sum(dim=-1).to(torch.long)
+    return writhe, crossings
+
+
 def encode_curve_pool_braids(
     points: torch.Tensor,
     directions: torch.Tensor,
@@ -511,6 +617,91 @@ class KauffmanBraidReadout(nn.Module):
         if self.include_writhe_feature:
             cols.append(w_means)
         return torch.stack(cols, dim=-1)
+
+    def forward_features_from_writhe(
+        self,
+        writhes: torch.Tensor,
+        crossings: torch.Tensor,
+    ) -> torch.Tensor:
+        """Vectorized 2-strand Kauffman readout directly from ``(writhes, crossings): (B, M)``.
+
+        Since ``B_2 ≅ Z`` is abelian, every simplified 2-strand braid word is uniquely
+        determined by its integer writhe. Zero Python dicts or per-curve loops; preserves
+        exact autograd into ``log_r`` and ``gamma``.
+        """
+        if self.num_strands != 2:
+            raise ValueError(
+                f"forward_features_from_writhe requires num_strands=2, got {self.num_strands}."
+            )
+        use_complex = self._base_q_mode != "real"
+        q, _, _, R, R_inv = build_uq_sl2_primitives(self.log_r, self.gamma, use_complex=use_complex)
+        A = _compute_A_branch_free(self.log_r, self.gamma, use_complex=use_complex)
+        d = -(q + 1.0 / q).to(dtype=R.dtype)
+        d_safe = d + torch.where(d.abs() < 1e-8, torch.full_like(d, 1e-8), torch.zeros_like(d))
+
+        w_long = writhes.to(device=R.device, dtype=torch.long)
+        max_abs = int(w_long.abs().max().item()) if w_long.numel() > 0 else 0
+
+        k1 = torch.stack([-q, -1.0 / q]).to(dtype=R.dtype)
+        wq = torch.kron(k1, k1)
+        R_mat = R.reshape(4, 4)
+        Ri_mat = R_inv.reshape(4, 4)
+        eye4 = torch.eye(4, device=R.device, dtype=R.dtype)
+
+        tr0 = (wq * eye4.diagonal()).sum()
+        pos_raw = [tr0]
+        pos_nrm = [tr0 / d_safe]
+        neg_raw: List[torch.Tensor] = []
+        neg_nrm: List[torch.Tensor] = []
+        cur_p = eye4
+        cur_n = eye4
+        tw_p = (-A ** 3) ** (-1)
+        tw_n = (-A ** 3)
+        acc_tw_p = torch.ones_like(tw_p)
+        acc_tw_n = torch.ones_like(tw_n)
+        for _ in range(1, max_abs + 1):
+            cur_p = R_mat @ cur_p
+            acc_tw_p = acc_tw_p * tw_p
+            rp = (wq * cur_p.diagonal()).sum()
+            pos_raw.append(rp)
+            pos_nrm.append((rp * acc_tw_p) / d_safe)
+
+            cur_n = Ri_mat @ cur_n
+            acc_tw_n = acc_tw_n * tw_n
+            rn = (wq * cur_n.diagonal()).sum()
+            neg_raw.append(rn)
+            neg_nrm.append((rn * acc_tw_n) / d_safe)
+
+        raw_tbl = torch.stack(list(reversed(neg_raw)) + pos_raw, dim=0)
+        nrm_tbl = torch.stack(list(reversed(neg_nrm)) + pos_nrm, dim=0)
+        idx = w_long + max_abs
+        raw_m = raw_tbl[idx].mean(dim=-1)
+        norm_m = nrm_tbl[idx].mean(dim=-1)
+
+        c_means = crossings.to(device=R.device, dtype=self.log_r.dtype).mean(dim=-1)
+        w_means = w_long.to(dtype=self.log_r.dtype).mean(dim=-1)
+        if torch.is_complex(raw_m):
+            cols = [raw_m.real, raw_m.imag, norm_m.real, norm_m.imag, c_means]
+        else:
+            z0 = torch.zeros_like(raw_m)
+            cols = [raw_m, z0, norm_m, z0, c_means]
+        if self.include_writhe_feature:
+            cols.append(w_means)
+        return torch.stack(cols, dim=-1)
+
+    def forward_curves_2strand(
+        self,
+        curves: torch.Tensor,
+        directions: torch.Tensor,
+        closed: bool = False,
+        eps: float = 1e-9,
+        frames: Optional[Tuple[torch.Tensor, torch.Tensor, torch.Tensor]] = None,
+    ) -> torch.Tensor:
+        """End-to-end vectorized 2-strand curve projection + Kauffman feature readout."""
+        writhes, crossings = encode_curves_2strand_writhe_batch(
+            curves, directions, closed=closed, eps=eps, frames=frames
+        )
+        return self.forward_features_from_writhe(writhes, crossings)
 
     def forward(self, projected_batch: Sequence[Sequence[ProjectedBraid]]) -> torch.Tensor:
         return self.head(self.forward_features(projected_batch))

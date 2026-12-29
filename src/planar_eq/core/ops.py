@@ -15,6 +15,20 @@ import torch
 from planar_eq.core.diagrams import Factorization, normalize_group
 
 
+@lru_cache(maxsize=32)
+def _symplectic_form_cached(
+    n: int,
+    device_type: str,
+    device_index: Optional[int],
+    dtype: torch.dtype,
+) -> torch.Tensor:
+    m = n // 2
+    device = torch.device(device_type, device_index) if device_index is not None else torch.device(device_type)
+    I = torch.eye(m, device=device, dtype=dtype)
+    Z = torch.zeros((m, m), device=device, dtype=dtype)
+    return torch.cat([torch.cat([Z, I], dim=1), torch.cat([-I, Z], dim=1)], dim=0)
+
+
 def symplectic_form(
     n: int,
     device: Optional[torch.device] = None,
@@ -23,10 +37,9 @@ def symplectic_form(
     """Return the standard skew-symmetric symplectic form J = [[0, I], [-I, 0]]."""
     if n % 2 != 0:
         raise ValueError(f"Sp(n) requires even dimension n, got {n}.")
-    m = n // 2
-    I = torch.eye(m, device=device, dtype=dtype)
-    Z = torch.zeros((m, m), device=device, dtype=dtype)
-    return torch.cat([torch.cat([Z, I], dim=1), torch.cat([-I, Z], dim=1)], dim=0)
+    dev = torch.device(device) if device is not None else torch.device("cpu")
+    dt = dtype if dtype is not None else torch.get_default_dtype()
+    return _symplectic_form_cached(n, dev.type, dev.index, dt)
 
 
 @lru_cache(maxsize=16)
@@ -66,6 +79,34 @@ def _apply_levi_civita_sparse(
     """
     if f_b + f_t != dim_n:
         raise ValueError(f"SO({dim_n}) free-vertex block requires f_b + f_t == {dim_n}, got {f_b} + {f_t}.")
+
+    # Fast exact specializations for dim_n == 3 (zero Python dict/stack loops)
+    if dim_n == 3:
+        if f_b == 2 and f_t == 1:
+            return torch.stack(
+                [
+                    x[..., 1, 2] - x[..., 2, 1],
+                    x[..., 2, 0] - x[..., 0, 2],
+                    x[..., 0, 1] - x[..., 1, 0],
+                ],
+                dim=-1,
+            )
+        if f_b == 3 and f_t == 0:
+            return (
+                x[..., 0, 1, 2]
+                - x[..., 0, 2, 1]
+                + x[..., 1, 2, 0]
+                - x[..., 1, 0, 2]
+                + x[..., 2, 0, 1]
+                - x[..., 2, 1, 0]
+            )
+        if f_b == 1 and f_t == 2:
+            v0, v1, v2 = x[..., 0], x[..., 1], x[..., 2]
+            zero = torch.zeros_like(v0)
+            row0 = torch.stack([zero, v2, -v1], dim=-1)
+            row1 = torch.stack([-v2, zero, v0], dim=-1)
+            row2 = torch.stack([v1, -v0, zero], dim=-1)
+            return torch.stack([row0, row1, row2], dim=-2)
 
     perms, signs = _levi_civita_sparse_cpu(dim_n)
     base_shape = x.shape[: x.ndim - f_b]
