@@ -324,6 +324,7 @@ def main() -> None:
     folds = _make_pdb_grouped_folds(samples, n_folds=5)
 
     # Apples-to-apples configs: both raw AND extended-bundle SE(3) baselines included!
+    # (Task A1 5-family fold classification was removed: fold identity is local SE(3), not braiding.)
     configs = [
         ("SE(3) only (raw stack)", "se3_only", "fixed_1", se3_raw),
         ("SE(3) only (ext bundle)", "se3_only", "fixed_1", se3_ext),
@@ -334,32 +335,7 @@ def main() -> None:
         ("Kauffman only (unit_circle)", "kauffman_only", "unit_circle", se3_ext),
     ]
 
-    print(f"\n=== Task A1: {len(fams)}-Family Polymorph Classification (5-fold PDB-grouped CV, zero leakage) ===", flush=True)
-    cls_res = {}
-    oof_cls: Dict[str, List[float]] = {}
-    for label, mode, qm, feat in configs:
-        accs = []
-        oof_corr = [0.0] * len(samples)
-        for f_idx, (tr, te) in enumerate(folds):
-            b_tr = compile_braid_batch([braids_all[i] for i in tr], num_strands=3) if mode != "se3_only" else []
-            b_te = compile_braid_batch([braids_all[i] for i in te], num_strands=3) if mode != "se3_only" else []
-            acc, corr = _train_eval_fold_cls(
-                mode, qm, len(fams),
-                feat[tr], b_tr, y_fam[tr],
-                feat[te], b_te, y_fam[te],
-                seed=f_idx,
-            )
-            accs.append(acc)
-            for idx, c in zip(te, corr):
-                oof_corr[idx] = float(c)
-        oof_cls[label] = oof_corr
-        mu = sum(accs) / len(accs)
-        sd = math.sqrt(sum((a - mu) ** 2 for a in accs) / len(accs))
-        oof_mu = sum(oof_corr) / len(oof_corr)
-        print(f"  {label:<28} | Fold Acc: {mu*100:5.1f}% +/- {sd*100:4.1f}% | OOF: {oof_mu*100:5.1f}%", flush=True)
-        cls_res[label] = {"mean_acc": mu, "std_acc": sd, "oof_acc": oof_mu, "fold_accs": accs}
-
-    print(f"\n=== Task A2: Signed Helical Twist Regression (deg/layer, 5-fold PDB-grouped CV) ===", flush=True)
+    print(f"\n=== Signed Helical Twist Regression (deg/layer, 5-fold PDB-grouped CV) ===", flush=True)
     print(f"  Twist range across real PDBs: [{y_twist.min().item():+.3f}, {y_twist.max().item():+.3f}] deg/layer", flush=True)
     reg_res = {}
     oof_abs: Dict[str, List[float]] = {}
@@ -405,12 +381,6 @@ def main() -> None:
     # PDB-clustered paired statistical significance tests
     print("\n=== Paired PDB-Clustered Significance Tests (10,000 bootstrap resamples) ===", flush=True)
     sig_tests = {
-        "a1_hybrid_raw_vs_se3_raw": _paired_stats(
-            oof_cls["Hybrid(raw) + q=unit_circle"], oof_cls["SE(3) only (raw stack)"], pdb_ids
-        ),
-        "a1_hybrid_ext_vs_se3_ext": _paired_stats(
-            oof_cls["Hybrid(ext) + q=unit_circle"], oof_cls["SE(3) only (ext bundle)"], pdb_ids
-        ),
         "a2_mae_kauffman_minus_se3_raw": _paired_stats(
             oof_abs["Kauffman only (unit_circle)"], oof_abs["SE(3) only (raw stack)"], pdb_ids
         ),
@@ -441,7 +411,6 @@ def main() -> None:
         "twist_range_deg": [float(y_twist.min().item()), float(y_twist.max().item())],
         "rh_pdbs": rh_pdbs,
         "num_rh_stacks": sum(1 for s in samples if s.twist_deg > 0),
-        "task_a1_classification": cls_res,
         "task_a2_twist_regression": reg_res,
         "paired_significance": sig_tests,
     }

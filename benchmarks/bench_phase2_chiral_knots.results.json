@@ -15,68 +15,42 @@
       "std_acc": 0.0
     },
     "Kauffman q=fixed_1": {
-      "mean_acc": 0.5625,
+      "mean_acc": 0.46875,
       "std_acc": 0.0
     },
-    "Local O(3) GNN": {
+    "Local O(3) MLP (6f)": {
       "mean_acc": 0.3229166666666667,
       "std_acc": 0.01473139127471974
     },
-    "Local SE(3) GNN": {
-      "mean_acc": 0.5208333333333334,
-      "std_acc": 0.01473139127471974
+    "Local SE(3) MLP (8f)": {
+      "mean_acc": 0.5,
+      "std_acc": 0.0
     }
   },
   "task_b_bundle_twist": {
     "Kauffman q=unit_circle": {
-      "mean_r2": 0.9859903516972411,
-      "std_r2": 0.005716251984039065
+      "mean_r2": 0.9060860261440261,
+      "std_r2": 0.006901397567726931
     },
     "Kauffman q=complex": {
-      "mean_r2": 0.9864129779512502,
-      "std_r2": 0.002380562122487512
+      "mean_r2": 0.9841668371237134,
+      "std_r2": 0.0008634069531176373
     },
     "Kauffman q=fixed_pi3": {
-      "mean_r2": 0.04209653808173556,
-      "std_r2": 0.03869560313788062
+      "mean_r2": -1.9100242288415974,
+      "std_r2": 0.32263373874049817
     },
     "Kauffman q=fixed_1": {
-      "mean_r2": -0.03942025676080537,
-      "std_r2": 0.023590946189936166
+      "mean_r2": -1.318613704686817,
+      "std_r2": 0.5552273983721191
     },
-    "Local O(3) GNN": {
-      "mean_r2": -0.08557710228847241,
-      "std_r2": 0.15302962468856549
+    "Local O(3) MLP (6f)": {
+      "mean_r2": -5.747387389854468,
+      "std_r2": 0.8612231326811624
     },
-    "Local SE(3) GNN": {
-      "mean_r2": -0.265669586545982,
-      "std_r2": 0.00883460782237149
-    }
-  },
-  "task_c_knot_unknot": {
-    "Kauffman q=unit_circle": {
-      "mean_acc": 1.0,
-      "std_acc": 0.0
-    },
-    "Kauffman q=complex": {
-      "mean_acc": 1.0,
-      "std_acc": 0.0
-    },
-    "Kauffman q=fixed_pi3": {
-      "mean_acc": 1.0,
-      "std_acc": 0.0
-    },
-    "Kauffman q=fixed_1": {
-      "mean_acc": 1.0,
-      "std_acc": 0.0
-    },
-    "Local O(3) GNN": {
-      "mean_acc": 1.0,
-      "std_acc": 0.0
-    },
-    "Local SE(3) GNN": {
-      "mean_acc": 1.0,
-      "std_acc": 0.0
+    "Local SE(3) MLP (8f)": {
+      "mean_r2": -0.850694167845123,
+      "std_r2": 0.05126440785096987
     }
   }
 }

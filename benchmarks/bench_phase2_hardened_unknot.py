@@ -157,6 +157,7 @@ def _train_eval_kauffman(
             with torch.no_grad():
                 ftr = m.forward_features_from_writhe(w_tr, c_tr_b)
                 fte = m.forward_features_from_writhe(w_te, c_te_b)
+            ftr, fte = _zscore(ftr, fte)
             opt = torch.optim.Adam(m.head.parameters(), lr=0.04)
             for _ in range(epochs):
                 opt.zero_grad()
@@ -168,11 +169,14 @@ def _train_eval_kauffman(
             opt = torch.optim.Adam(m.parameters(), lr=0.04)
             for _ in range(epochs):
                 opt.zero_grad()
-                ftr = m.forward_features_from_writhe(w_tr, c_tr_b)
+                raw_tr = m.forward_features_from_writhe(w_tr, c_tr_b)
+                ftr = (raw_tr - raw_tr.mean(dim=0, keepdim=True)) / raw_tr.std(dim=0, keepdim=True).clamp(min=1e-8)
                 F.cross_entropy(m.head(ftr), y_tr).backward()
                 opt.step()
             with torch.no_grad():
-                fte = m.forward_features_from_writhe(w_te, c_te_b)
+                raw_tr = m.forward_features_from_writhe(w_tr, c_tr_b)
+                raw_te = m.forward_features_from_writhe(w_te, c_te_b)
+                _, fte = _zscore(raw_tr, raw_te)
                 accs.append(float((m.head(fte).argmax(-1) == y_te).double().mean().item()))
             gammas.append(float(m.gamma.item()))
     mu = sum(accs) / len(accs)

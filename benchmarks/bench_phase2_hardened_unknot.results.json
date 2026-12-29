@@ -25,24 +25,24 @@
       "std_acc": 0.0
     },
     "Kauffman q=fixed_1": {
-      "mean_acc": 0.6166666666666667,
-      "std_acc": 0.04249182927993991,
+      "mean_acc": 0.6,
+      "std_acc": 0.0,
       "learned_gamma": null
     },
     "Kauffman q=fixed_pi3": {
-      "mean_acc": 0.7833333333333333,
-      "std_acc": 0.023570226039551605,
+      "mean_acc": 0.8083333333333332,
+      "std_acc": 0.01178511301977575,
       "learned_gamma": null
     },
     "Kauffman q=unit_circle": {
       "mean_acc": 1.0,
       "std_acc": 0.0,
-      "learned_gamma": 0.5492981941020889
+      "learned_gamma": 0.6087354096789516
     },
     "Kauffman q=complex": {
-      "mean_acc": 0.9916666666666667,
-      "std_acc": 0.011785113019775802,
-      "learned_gamma": 0.5331260485392025
+      "mean_acc": 1.0,
+      "std_acc": 0.0,
+      "learned_gamma": 0.6065538415742245
     }
   }
 }
