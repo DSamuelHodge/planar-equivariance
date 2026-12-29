@@ -106,3 +106,32 @@ def test_realizability_soft_clip_analytic_parity_and_degenerate_grads():
         out = project_realizable(rg, mode="soft_clip")
         out.pow(2).sum().backward()
         assert rg.grad is not None and torch.isfinite(rg.grad).all()
+
+
+def test_realizability_clip_exact_kkt_backward_matches_fd():
+    torch.manual_seed(19)
+    b = torch.randn(6, 3, 3, dtype=torch.float64) * 1.5
+    b = 0.5 * (b + b.transpose(-2, -1))
+    b = b - (b.diagonal(dim1=-2, dim2=-1).sum(-1) / 3.0).unsqueeze(-1).unsqueeze(-1) * torch.eye(3, dtype=torch.float64)
+    g_w = torch.randn_like(b)
+
+    x = b.clone().requires_grad_(True)
+    (project_realizable(x, mode="clip") * g_w).sum().backward()
+    grad_got = x.grad
+
+    h = 1e-6
+    fd = torch.zeros_like(b)
+    for r in range(3):
+        for c in range(3):
+            xp = b.clone(); xp[:, r, c] += h
+            xm = b.clone(); xm[:, r, c] -= h
+            fd[:, r, c] = ((project_realizable(xp, mode="clip") - project_realizable(xm, mode="clip")) * g_w).sum((-2, -1)) / (2.0 * h)
+    assert torch.allclose(grad_got, fd, atol=1e-6, rtol=1e-5)
+
+    # Degenerate zero & uniaxial clip backward must stay finite
+    deg = torch.zeros(3, 3, 3, dtype=torch.float64)
+    deg[1] = torch.diag(torch.tensor([2.0, -1.0, -1.0], dtype=torch.float64))
+    deg[2] = torch.diag(torch.tensor([-2.0, 1.0, 1.0], dtype=torch.float64))
+    deg.requires_grad_(True)
+    project_realizable(deg, mode="clip").pow(2).sum().backward()
+    assert deg.grad is not None and torch.isfinite(deg.grad).all()

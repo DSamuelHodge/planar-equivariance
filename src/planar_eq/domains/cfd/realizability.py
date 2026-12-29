@@ -58,6 +58,104 @@ def _sym3x3_traceless_minmax_eig(b: torch.Tensor) -> tuple[torch.Tensor, torch.T
     return lam_min, lam_max
 
 
+from planar_eq.domains.cfd.cuda_lumley import cuda_project_realizable
+
+
+def _project_simplex3_zero_sum_torch(lam: torch.Tensor, lo: float, hi: float) -> torch.Tensor:
+    """Exact closed-form Euclidean projection of `(..., 3)` eigenvalues onto `{[lo, hi]^3, sum=0}`."""
+    s_lam, idx = torch.sort(lam, dim=-1)
+    l0, l1, l2 = s_lam[..., 0], s_lam[..., 1], s_lam[..., 2]
+    lo_t = torch.full_like(l0, lo)
+    hi_t = torch.full_like(l0, hi)
+    mid3_t = torch.full_like(l0, -(lo + hi))
+    neg2lo_t = torch.full_like(l0, -2.0 * lo)
+    neg2hi_t = torch.full_like(l0, -2.0 * hi)
+
+    all_free = (l0 >= lo) & (l2 <= hi)
+    nu1 = 0.5 * (l1 + l2 + lo)
+    c1 = (l0 - nu1 <= lo) & (l1 - nu1 >= lo) & (l2 - nu1 <= hi)
+    nu2 = 0.5 * (l0 + l1 + hi)
+    c2 = (l2 - nu2 >= hi) & (l0 - nu2 >= lo) & (l1 - nu2 <= hi)
+    c4 = (-2.0 * lo <= hi) & (l1 - (l2 + 2.0 * lo) <= lo) & (l0 - (l2 + 2.0 * lo) <= lo)
+    c5 = (-2.0 * hi >= lo) & (l1 - (l0 + 2.0 * hi) >= hi) & (l2 - (l0 + 2.0 * hi) >= hi)
+
+    o0 = torch.where(all_free, l0, torch.where(c1, lo_t, torch.where(c2, l0 - nu2, torch.where(c4, lo_t, torch.where(c5, neg2hi_t, lo_t)))))
+    o1 = torch.where(all_free, l1, torch.where(c1, l1 - nu1, torch.where(c2, l1 - nu2, torch.where(c4, lo_t, torch.where(c5, hi_t, mid3_t)))))
+    o2 = torch.where(all_free, l2, torch.where(c1, l2 - nu1, torch.where(c2, hi_t, torch.where(c4, neg2lo_t, torch.where(c5, hi_t, hi_t)))))
+    out_sorted = torch.stack([o0, o1, o2], dim=-1)
+    return torch.empty_like(out_sorted).scatter(-1, idx, out_sorted)
+
+
+class _SafeLumleyClipTorch(torch.autograd.Function):
+    """Exact KKT + Lorentzian-broadened SafeEigh autograd for Lumley `clip` fallback."""
+
+    @staticmethod
+    def forward(ctx, b_sym: torch.Tensor, eps: float, lorentz_eps: float):
+        lo = -1.0 / 3.0 + eps
+        hi = 2.0 / 3.0 - eps
+        evals, evecs = torch.linalg.eigh(b_sym)
+        lam_p = _project_simplex3_zero_sum_torch(evals, lo, hi)
+        out = (evecs * lam_p.unsqueeze(-2)) @ evecs.transpose(-2, -1)
+        ctx.save_for_backward(evals, evecs, lam_p)
+        ctx.lo = lo
+        ctx.hi = hi
+        ctx.lorentz_eps = lorentz_eps
+        return out
+
+    @staticmethod
+    def backward(ctx, grad_out: torch.Tensor):
+        evals, evecs, lam_p = ctx.saved_tensors
+        g_sym = project_symmetric_traceless(grad_out)
+        M = evecs.transpose(-2, -1) @ g_sym @ evecs
+        tol = 1e-10 if evals.dtype == torch.float64 else 1e-6
+        fmask = ((lam_p > ctx.lo + tol) & (lam_p < ctx.hi - tol)).to(evals.dtype)
+        fsum = fmask.sum(dim=-1, keepdim=True).clamp(min=1.0)
+        diag_M = M.diagonal(dim1=-2, dim2=-1)
+        gmean = (fmask * diag_M).sum(dim=-1, keepdim=True) / fsum
+        diag_D = fmask * (diag_M - gmean)
+
+        dl = evals.unsqueeze(-1) - evals.unsqueeze(-2)
+        dlp = lam_p.unsqueeze(-1) - lam_p.unsqueeze(-2)
+        Q = (dlp * dl) / (dl * dl + ctx.lorentz_eps)
+        eye = _eye3_cached(evals.device.type, evals.device.index, evals.dtype)
+        D = Q * M * (1.0 - eye) + torch.diag_embed(diag_D)
+        grad_in = evecs @ D @ evecs.transpose(-2, -1)
+        return grad_in, None, None
+
+
+class _SafeLumleySoftTorch(torch.autograd.Function):
+    """Exact Lorentzian-broadened SafeEigh autograd for Lumley `soft_clip` fallback."""
+
+    @staticmethod
+    def forward(ctx, b_sym: torch.Tensor, eps: float, lorentz_eps: float):
+        evals, evecs = torch.linalg.eigh(b_sym)
+        v_low = -3.0 * evals[..., 0]
+        v_high = 1.5 * evals[..., 2]
+        viol = torch.maximum(v_low, v_high).clamp(min=1.0)
+        scale = ((1.0 - eps) / viol).clamp(max=1.0)
+        out = b_sym * scale.unsqueeze(-1).unsqueeze(-1)
+        ctx.save_for_backward(b_sym, evals, evecs, scale, v_low, v_high)
+        ctx.eps = eps
+        ctx.lorentz_eps = lorentz_eps
+        return out
+
+    @staticmethod
+    def backward(ctx, grad_out: torch.Tensor):
+        b_sym, evals, evecs, scale, v_low, v_high = ctx.saved_tensors
+        g_sym = project_symmetric_traceless(grad_out)
+        dot_gb = (g_sym * b_sym).sum(dim=(-2, -1))
+        viol = torch.maximum(v_low, v_high)
+        active = (viol > 1.0).to(b_sym.dtype)
+        use_low = v_low >= v_high
+        v_act = torch.where(use_low.unsqueeze(-1), evecs[..., :, 0], evecs[..., :, 2])
+        c_lam = torch.where(use_low, torch.full_like(viol, -3.0), torch.full_like(viol, 1.5))
+        coeff = -active * dot_gb * (1.0 - ctx.eps) / (viol * viol + ctx.lorentz_eps) * c_lam
+        eye = _eye3_cached(b_sym.device.type, b_sym.device.index, b_sym.dtype)
+        vv = v_act.unsqueeze(-1) * v_act.unsqueeze(-2) - (1.0 / 3.0) * eye
+        grad_in = scale.unsqueeze(-1).unsqueeze(-1) * g_sym + coeff.unsqueeze(-1).unsqueeze(-1) * vv
+        return grad_in, None, None
+
+
 def project_realizable(
     b: torch.Tensor,
     mode: str = "soft_clip",
@@ -69,49 +167,34 @@ def project_realizable(
     must be symmetric, traceless, and satisfy the eigenvalue bounds:
         -1/3 <= lambda_1 <= lambda_2 <= lambda_3 <= 2/3,   sum(lambda_i) == 0.
 
-    Since eigendecomposition commutes with orthogonal similarity `R b R^T`, any
-    symmetric permutation-equivariant mapping of the eigenvalues preserves exact
-    O(3) frame indifference!
-
-    Args:
-        b:    Input tensor of shape `(..., 3, 3)`.
-        mode: `'clip'` (hard clamp + re-center onto traceless simplex, exact) or
-              `'soft_clip'` (smooth differentiable scaling by max violation factor
-              using closed-form 3x3 Cardano/Vieta eigenvalues — zero cuSOLVER overhead).
-        eps:  Numerical margin inside the boundary (`1/3 - eps`).
+    On CUDA ``float32`` with ``nvcc``, dispatches to the fused register-resident cyclic
+    Jacobi CUDA C++ kernel (zero cuSOLVER workspace, exact KKT + SafeEigh Lorentzian
+    backward). Otherwise uses exact ``SafeEigh`` / closed-form KKT PyTorch fallbacks
+    with zero ``acos`` singularities and zero bisection iterations.
     """
+    if mode not in ("soft_clip", "clip"):
+        raise ValueError(f"Unknown realizability mode {mode!r}. Expected 'soft_clip' or 'clip'.")
+
+    cu_out = cuda_project_realizable(b, mode=mode, eps=eps)
+    if cu_out is not None:
+        return cu_out
+
     b_sym = project_symmetric_traceless(b)
+    lorentz_eps = 1e-12
     if mode == "soft_clip":
-        # Smooth, O(3)-equivariant radial scaling inside the Lumley triangle:
-        # Since eigenvalues satisfy sum=0, every eigenvalue lies in [-1/3, 2/3]
-        # iff (-3*lambda_min) <= 1 and (1.5*lambda_max) <= 1.
+        if torch.is_grad_enabled() and b_sym.requires_grad:
+            return _SafeLumleySoftTorch.apply(b_sym, eps, lorentz_eps)
         lam_min, lam_max = _sym3x3_traceless_minmax_eig(b_sym)
         limit = 1.0 - eps
-        v_low = -3.0 * lam_min
-        v_high = 1.5 * lam_max
-        violation = torch.maximum(v_low, v_high).clamp(min=1.0)
+        violation = torch.maximum(-3.0 * lam_min, 1.5 * lam_max).clamp(min=1.0)
         scale = (limit / violation).clamp(max=1.0)
         return b_sym * scale.unsqueeze(-1).unsqueeze(-1)
 
-    if mode == "clip":
-        # Exact Euclidean projection onto {lambda in [lo, hi]^3, sum(lambda) = 0}
-        # via vectorized bisection on the Lagrange multiplier nu:
-        #   lambda(nu) = clamp(evals - nu, lo, hi)
-        evals, evecs = torch.linalg.eigh(b_sym)
-        lo = -1.0 / 3.0 + eps
-        hi = 2.0 / 3.0 - eps
-        nu_lo = evals.amin(dim=-1, keepdim=True) - hi
-        nu_hi = evals.amax(dim=-1, keepdim=True) - lo
-        n_iters = 50 if evals.dtype == torch.float64 else 30
-        for _ in range(n_iters):
-            nu_mid = 0.5 * (nu_lo + nu_hi)
-            s = evals.sub(nu_mid).clamp(min=lo, max=hi).sum(dim=-1, keepdim=True)
-            nu_lo = torch.where(s > 0, nu_mid, nu_lo)
-            nu_hi = torch.where(s > 0, nu_hi, nu_mid)
-        lam = (evals - 0.5 * (nu_lo + nu_hi)).clamp(min=lo, max=hi)
-        return (evecs * lam.unsqueeze(-2)) @ evecs.transpose(-2, -1)
-
-    raise ValueError(f"Unknown realizability mode {mode!r}. Expected 'soft_clip' or 'clip'.")
+    if torch.is_grad_enabled() and b_sym.requires_grad:
+        return _SafeLumleyClipTorch.apply(b_sym, eps, lorentz_eps)
+    evals, evecs = torch.linalg.eigh(b_sym)
+    lam = _project_simplex3_zero_sum_torch(evals, -1.0 / 3.0 + eps, 2.0 / 3.0 - eps)
+    return (evecs * lam.unsqueeze(-2)) @ evecs.transpose(-2, -1)
 
 
 @torch.no_grad()

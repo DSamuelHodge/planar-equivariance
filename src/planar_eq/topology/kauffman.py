@@ -16,8 +16,14 @@ Positions `planar_eq.quantum` strictly as a **chiral topological ML** readout:
 
 from __future__ import annotations
 
+import ctypes
+import hashlib
 import math
+import shutil
+import subprocess
+import tempfile
 from dataclasses import dataclass
+from pathlib import Path
 from typing import List, Literal, Optional, Sequence, Tuple
 
 import torch
@@ -25,6 +31,109 @@ import torch.nn as nn
 
 from planar_eq.quantum.layers import _compute_A_branch_free, _compute_q, _init_q_params
 from planar_eq.quantum.primitives import apply_braid, build_uq_sl2_primitives
+
+_CUDA_KAUFFMAN_SRC = r"""
+#include <cuda_runtime.h>
+#include <math.h>
+
+__global__ void kauffman_2strand_writhe_f64_k(
+    const double* __restrict__ curves, const double* __restrict__ U,
+    const double* __restrict__ V, const double* __restrict__ D,
+    long long* __restrict__ writhes, long long* __restrict__ crossings,
+    int B, int M, int N, int closed, double eps
+) {
+    int bm = blockIdx.x, b = bm / M, m = bm % M;
+    if (b >= B) return;
+    extern __shared__ double smem[];
+    double *sx = smem, *sy = smem + N, *sz = smem + 2*N;
+    double ux=U[m*3],uy=U[m*3+1],uz=U[m*3+2];
+    double vx=V[m*3],vy=V[m*3+1],vz=V[m*3+2];
+    double dxv=D[m*3],dyv=D[m*3+1],dzv=D[m*3+2];
+    const double* cv = curves + b*N*3;
+    for (int i=threadIdx.x; i<N; i+=blockDim.x) {
+        double px=cv[i*3],py=cv[i*3+1],pz=cv[i*3+2];
+        sx[i]=px*ux+py*uy+pz*uz; sy[i]=px*vx+py*vy+pz*vz; sz[i]=px*dxv+py*dyv+pz*dzv;
+    }
+    __syncthreads();
+    int ns = closed ? N : (N - 1), tot = ns * ns;
+    long long wa = 0, ca = 0;
+    for (int p=threadIdx.x; p<tot; p+=blockDim.x) {
+        int i = p / ns, j = p % ns;
+        if (j < i + 2) continue;
+        if (closed && i == 0 && j == ns - 1) continue;
+        int i1 = (i + 1 == N) ? 0 : (i + 1), j1 = (j + 1 == N) ? 0 : (j + 1);
+        double ax0=sx[i],ay0=sy[i],az0=sz[i], dax=sx[i1]-ax0,day=sy[i1]-ay0;
+        double bx0=sx[j],by0=sy[j],bz0=sz[j], dbx=sx[j1]-bx0,dby=sy[j1]-by0;
+        double den = dax*dby - day*dbx;
+        if (fabs(den) < eps) continue;
+        double rx=bx0-ax0, ry=by0-ay0, id=1.0/den;
+        double t=(rx*dby-ry*dbx)*id, s=(rx*day-ry*dax)*id;
+        if (t > eps && t < 1.0-eps && s > eps && s < 1.0-eps) {
+            double za = az0 + t*(sz[i1]-az0), zb = bz0 + s*(sz[j1]-bz0);
+            wa += (den*(za-zb) > 0.0) ? 1LL : -1LL;
+            ca += 1LL;
+        }
+    }
+    for (int off=16; off>0; off>>=1) {
+        wa += __shfl_down_sync(0xffffffff, wa, off);
+        ca += __shfl_down_sync(0xffffffff, ca, off);
+    }
+    __shared__ long long sw[8], sc[8];
+    int lane = threadIdx.x & 31, wid = threadIdx.x >> 5;
+    if (lane == 0) { sw[wid] = wa; sc[wid] = ca; }
+    __syncthreads();
+    if (wid == 0) {
+        int nw = (blockDim.x + 31) >> 5;
+        long long wf = (lane < nw) ? sw[lane] : 0, cf = (lane < nw) ? sc[lane] : 0;
+        for (int off=16; off>0; off>>=1) {
+            wf += __shfl_down_sync(0xffffffff, wf, off);
+            cf += __shfl_down_sync(0xffffffff, cf, off);
+        }
+        if (lane == 0) { writhes[bm] = wf; crossings[bm] = cf; }
+    }
+}
+
+extern "C" void l_kauffman_f64(
+    const double* cv, const double* U, const double* V, const double* D,
+    long long* w, long long* c, int B, int M, int N, int cl, double e, cudaStream_t st
+) {
+    kauffman_2strand_writhe_f64_k<<<B*M, 128, 3*N*sizeof(double), st>>>(cv,U,V,D,w,c,B,M,N,cl,e);
+}
+"""
+
+_KAUFFMAN_LIB_CACHE: dict[int, Optional[ctypes.CDLL]] = {}
+
+
+def _load_kauffman_lib(device: torch.device) -> Optional[ctypes.CDLL]:
+    if not torch.cuda.is_available() or shutil.which("nvcc") is None:
+        return None
+    idx = device.index if device.index is not None else torch.cuda.current_device()
+    if idx in _KAUFFMAN_LIB_CACHE:
+        return _KAUFFMAN_LIB_CACHE[idx]
+    try:
+        major, minor = torch.cuda.get_device_capability(idx)
+        digest = hashlib.sha1(_CUDA_KAUFFMAN_SRC.encode("utf-8")).hexdigest()[:12]
+        out_dir = Path(tempfile.gettempdir()) / "planar_eq_cuda_cache"
+        out_dir.mkdir(parents=True, exist_ok=True)
+        so_path = out_dir / f"kauffman_f64_sm{major}{minor}_{digest}.so"
+        if not so_path.exists():
+            cu_path = out_dir / f"kauffman_f64_sm{major}{minor}_{digest}.cu"
+            cu_path.write_text(_CUDA_KAUFFMAN_SRC, encoding="utf-8")
+            proc = subprocess.run(
+                ["nvcc", "-O3", "--use_fast_math", f"-arch=sm_{major}{minor}", "-shared", "-Xcompiler", "-fPIC", str(cu_path), "-o", str(so_path)],
+                capture_output=True, text=True, check=False,
+            )
+            if proc.returncode != 0:
+                _KAUFFMAN_LIB_CACHE[idx] = None
+                return None
+        lib = ctypes.CDLL(str(so_path))
+        vp = ctypes.c_void_p
+        lib.l_kauffman_f64.argtypes = [vp, vp, vp, vp, vp, vp, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_double, vp]
+        _KAUFFMAN_LIB_CACHE[idx] = lib
+        return lib
+    except Exception:
+        _KAUFFMAN_LIB_CACHE[idx] = None
+        return None
 
 TopoQMode = Literal["real", "unit_circle", "complex", "fixed_1", "fixed_pi3"]
 
@@ -378,6 +487,26 @@ def encode_curves_2strand_writhe_batch(
             frames[1].to(device=curves.device, dtype=curves.dtype),
             frames[2].to(device=curves.device, dtype=curves.dtype),
         )
+
+    # Fused CUDA C++ kernel (zero (B, M, P) intermediate alloc; exact 0 writhe/crossing diff)
+    if (
+        curves.is_cuda
+        and curves.dtype == torch.float64
+        and N <= 256
+        and not (hasattr(torch, "compiler") and torch.compiler.is_compiling())
+    ):
+        lib = _load_kauffman_lib(curves.device)
+        if lib is not None:
+            cv_c = curves.contiguous()
+            Uc, Vc, Dc = U.contiguous(), V.contiguous(), D.contiguous()
+            w_out = torch.empty((B, M), device=curves.device, dtype=torch.int64)
+            c_out = torch.empty((B, M), device=curves.device, dtype=torch.int64)
+            st = ctypes.c_void_p(torch.cuda.current_stream(curves.device).cuda_stream)
+            lib.l_kauffman_f64(
+                cv_c.data_ptr(), Uc.data_ptr(), Vc.data_ptr(), Dc.data_ptr(),
+                w_out.data_ptr(), c_out.data_ptr(), B, M, N, int(closed), float(eps), st,
+            )
+            return w_out, c_out
 
     # Project all curves onto all M frames in 3 BLAS matmuls: (B, M, N)
     x = torch.einsum("bni,mi->bmn", curves, U)

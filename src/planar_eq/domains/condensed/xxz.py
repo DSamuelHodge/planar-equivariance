@@ -2,9 +2,15 @@
 
 from __future__ import annotations
 
+import ctypes
+import hashlib
 import math
+import shutil
+import subprocess
+import tempfile
 from collections import OrderedDict
 from functools import lru_cache
+from pathlib import Path
 from typing import List, Optional, Tuple, Union
 
 import torch
@@ -772,6 +778,133 @@ def build_xxz_mpo_tensors(
     return torch.cat([top_row, W_all[:, 1:]], dim=1)
 
 
+_CUDA_XXZ_MPO_SRC = r"""
+#include <cuda_runtime.h>
+#include <math.h>
+
+__global__ void xxz_mpo_normsq_c64_k(
+    const float2* __restrict__ C, const float2* __restrict__ W,
+    float* __restrict__ res_num_out, float* __restrict__ log_G_out, int L, int chi
+) {
+    extern __shared__ float2 smem_c[];
+    const int Dw = 5;
+    int szG = chi*Dw*chi*Dw, szT = Dw*chi*Dw*2*chi;
+    float2 *G = smem_c, *T = smem_c + szG, *T2 = T + szT;
+    __shared__ float s_max;
+    int tid = threadIdx.x;
+    for (int i=tid; i<szG; i+=blockDim.x) G[i] = make_float2(0.f, 0.f);
+    if (tid == 0) G[0] = make_float2(1.f, 0.f);
+    float log_G = 0.f;
+    __syncthreads();
+    int szCs = chi*2*chi, szWs = Dw*2*2*Dw;
+    for (int s=0; s<L; ++s) {
+        const float2 *Cs = C + s*szCs, *Ws = W + s*szWs;
+        for (int idx=tid; idx<szT; idx+=blockDim.x) {
+            int rem=idx, A=rem%chi; rem/=chi; int d=rem%2; rem/=2; int w=rem%Dw; rem/=Dw; int b=rem%chi; int v=rem/chi;
+            float re=0.f, im=0.f;
+            for (int a=0; a<chi; ++a) {
+                float2 g = G[((a*Dw+v)*chi+b)*Dw+w], c = Cs[(a*2+d)*chi+A];
+                re += g.x*c.x - g.y*c.y; im += g.x*c.y + g.y*c.x;
+            }
+            T[idx] = make_float2(re, im);
+        }
+        __syncthreads();
+        for (int idx=tid; idx<szT; idx+=blockDim.x) {
+            int rem=idx, V=rem%Dw; rem/=Dw; int p=rem%2; rem/=2; int A=rem%chi; rem/=chi; int w=rem%Dw; int b=rem/Dw;
+            float re=0.f, im=0.f;
+            for (int v=0; v<Dw; ++v) for (int d=0; d<2; ++d) {
+                float2 ww = Ws[((v*2+p)*2+d)*Dw+V];
+                if (ww.x==0.f && ww.y==0.f) continue;
+                float2 t = T[(((v*chi+b)*Dw+w)*2+d)*chi+A];
+                re += t.x*ww.x - t.y*ww.y; im += t.x*ww.y + t.y*ww.x;
+            }
+            T2[idx] = make_float2(re, im);
+        }
+        __syncthreads();
+        for (int idx=tid; idx<szT; idx+=blockDim.x) {
+            int rem=idx, Wo=rem%Dw; rem/=Dw; int e=rem%2; rem/=2; int b=rem%chi; rem/=chi; int V=rem%Dw; int A=rem/Dw;
+            float re=0.f, im=0.f;
+            for (int w=0; w<Dw; ++w) for (int p=0; p<2; ++p) {
+                float2 ww = Ws[((w*2+p)*2+e)*Dw+Wo];
+                if (ww.x==0.f && ww.y==0.f) continue;
+                float2 t = T2[(((b*Dw+w)*chi+A)*2+p)*Dw+V];
+                re += t.x*ww.x + t.y*ww.y; im += t.y*ww.x - t.x*ww.y;
+            }
+            T[idx] = make_float2(re, im);
+        }
+        __syncthreads();
+        float lmax = 0.f;
+        for (int idx=tid; idx<szG; idx+=blockDim.x) {
+            int rem=idx, Wo=rem%Dw; rem/=Dw; int Bi=rem%chi; rem/=chi; int V=rem%Dw; int A=rem/Dw;
+            float re=0.f, im=0.f;
+            for (int b=0; b<chi; ++b) for (int e=0; e<2; ++e) {
+                float2 t = T[(((A*Dw+V)*chi+b)*2+e)*Dw+Wo], c = Cs[(b*2+e)*chi+Bi];
+                re += t.x*c.x + t.y*c.y; im += t.y*c.x - t.x*c.y;
+            }
+            G[idx] = make_float2(re, im);
+            float mag = sqrtf(re*re + im*im);
+            if (mag > lmax) lmax = mag;
+        }
+        for (int off=16; off>0; off>>=1) lmax = fmaxf(lmax, __shfl_down_sync(0xffffffff, lmax, off));
+        __shared__ float wm[8];
+        int lane = tid & 31, wid = tid >> 5;
+        if (lane == 0) wm[wid] = lmax;
+        __syncthreads();
+        if (wid == 0) {
+            float m = (lane < ((blockDim.x+31)>>5)) ? wm[lane] : 0.f;
+            for (int off=16; off>0; off>>=1) m = fmaxf(m, __shfl_down_sync(0xffffffff, m, off));
+            if (lane == 0) s_max = fmaxf(m, 1e-12f);
+        }
+        __syncthreads();
+        float inv_s = 1.f / s_max;
+        for (int idx=tid; idx<szG; idx+=blockDim.x) { G[idx].x *= inv_s; G[idx].y *= inv_s; }
+        log_G += logf(s_max);
+        __syncthreads();
+    }
+    if (tid == 0) { res_num_out[0] = G[(Dw-1)*chi*Dw + (Dw-1)].x; log_G_out[0] = log_G; }
+}
+
+extern "C" void l_xxz_mpo_c64(const float* C, const float* W, float* rn, float* lg, int L, int chi, cudaStream_t st) {
+    int sm = (chi*5*chi*5 + 2*5*chi*5*2*chi)*sizeof(float2);
+    xxz_mpo_normsq_c64_k<<<1, 256, sm, st>>>(reinterpret_cast<const float2*>(C), reinterpret_cast<const float2*>(W), rn, lg, L, chi);
+}
+"""
+
+_XXZ_MPO_LIB_CACHE: dict[int, Optional[ctypes.CDLL]] = {}
+
+
+def _load_xxz_mpo_lib(device: torch.device) -> Optional[ctypes.CDLL]:
+    if not torch.cuda.is_available() or shutil.which("nvcc") is None:
+        return None
+    idx = device.index if device.index is not None else torch.cuda.current_device()
+    if idx in _XXZ_MPO_LIB_CACHE:
+        return _XXZ_MPO_LIB_CACHE[idx]
+    try:
+        major, minor = torch.cuda.get_device_capability(idx)
+        digest = hashlib.sha1(_CUDA_XXZ_MPO_SRC.encode("utf-8")).hexdigest()[:12]
+        out_dir = Path(tempfile.gettempdir()) / "planar_eq_cuda_cache"
+        out_dir.mkdir(parents=True, exist_ok=True)
+        so_path = out_dir / f"xxz_mpo_sm{major}{minor}_{digest}.so"
+        if not so_path.exists():
+            cu_path = out_dir / f"xxz_mpo_sm{major}{minor}_{digest}.cu"
+            cu_path.write_text(_CUDA_XXZ_MPO_SRC, encoding="utf-8")
+            proc = subprocess.run(
+                ["nvcc", "-O3", "--use_fast_math", f"-arch=sm_{major}{minor}", "-shared", "-Xcompiler", "-fPIC", str(cu_path), "-o", str(so_path)],
+                capture_output=True, text=True, check=False,
+            )
+            if proc.returncode != 0:
+                _XXZ_MPO_LIB_CACHE[idx] = None
+                return None
+        lib = ctypes.CDLL(str(so_path))
+        vp = ctypes.c_void_p
+        lib.l_xxz_mpo_c64.argtypes = [vp, vp, vp, vp, ctypes.c_int, ctypes.c_int, vp]
+        _XXZ_MPO_LIB_CACHE[idx] = lib
+        return lib
+    except Exception:
+        _XXZ_MPO_LIB_CACHE[idx] = None
+        return None
+
+
 def compute_mps_eigenvalue_residual(
     cores: Union[torch.Tensor, List[torch.Tensor]],
     q: torch.Tensor | complex | float,
@@ -827,6 +960,24 @@ def compute_mps_eigenvalue_residual(
 
     W = build_xxz_mpo_tensors(q_t, L, energy=E, J=J, h_z=h_z, device=device, dtype=dtype)  # (L, 5, 2, 2, 5)
     Dw = 5
+
+    # Fused CUDA C++ single-launch shared-memory MPO contraction (sparse block skip, chi <= 4, no_grad)
+    if (
+        C.is_cuda
+        and dtype == torch.complex64
+        and chi <= 4
+        and not (torch.is_grad_enabled() and (C.requires_grad or (isinstance(q_t, torch.Tensor) and q_t.requires_grad)))
+        and not (hasattr(torch, "compiler") and torch.compiler.is_compiling())
+    ):
+        lib = _load_xxz_mpo_lib(device)
+        if lib is not None:
+            rn = torch.empty(1, device=device, dtype=torch.float32)
+            lg = torch.empty(1, device=device, dtype=torch.float32)
+            st = ctypes.c_void_p(torch.cuda.current_stream(device).cuda_stream)
+            lib.l_xxz_mpo_c64(C.contiguous().data_ptr(), W.contiguous().data_ptr(), rn.data_ptr(), lg.data_ptr(), L, chi, st)
+            norm_sq = norm_raw.real.clamp(min=1e-24)
+            scale = torch.exp((lg[0] - log_N).clamp(min=-80.0, max=80.0))
+            return ((rn[0] / norm_sq) * scale).clamp(min=0.0), E
 
     # Exact MPO norm-squared contraction via BLAS matmul (avoids per-site einsum parsing)
     # State env: G[a, v, b, w] where a=ket_chi, v=ket_Dw, b=bra_chi, w=bra_Dw
