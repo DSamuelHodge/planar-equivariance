@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from functools import lru_cache
 from typing import Dict, Optional
 
@@ -20,6 +21,41 @@ def project_symmetric_traceless(t: torch.Tensor) -> torch.Tensor:
     tr = sym.diagonal(dim1=-2, dim2=-1).sum(dim=-1) * (1.0 / 3.0)
     eye = _eye3_cached(t.device.type, t.device.index, t.dtype)
     return sym - tr.unsqueeze(-1).unsqueeze(-1) * eye
+
+
+def _sym3x3_traceless_minmax_eig(b: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    """Closed-form depressed-cubic `(lambda_min, lambda_max)` for symmetric traceless 3x3 tensors.
+
+    Avoids cuSOLVER's ~1 GB workspace allocation for batched 3x3 `torch.linalg.eigvalsh` on CUDA.
+    Uses exact `clamp(-1, 1)` in forward (`~1e-15` accuracy) and an interior clamp in backward
+    so gradients remain finite even at zero or uniaxial degenerate stress states.
+    """
+    is64 = b.dtype == torch.float64
+    eps_p = 1e-24 if is64 else 1e-12
+    eps_r = 1e-12 if is64 else 1e-6
+
+    b00, b11, b22 = b[..., 0, 0], b[..., 1, 1], b[..., 2, 2]
+    b01, b02, b12 = b[..., 0, 1], b[..., 0, 2], b[..., 1, 2]
+    p2 = b00 * b00 + b11 * b11 + b22 * b22 + 2.0 * (b01 * b01 + b02 * b02 + b12 * b12)
+    p = torch.sqrt((p2 * (1.0 / 6.0)).clamp(min=eps_p))
+    det_b = (
+        b00 * b11 * b22
+        + 2.0 * b01 * b02 * b12
+        - b00 * b12 * b12
+        - b11 * b02 * b02
+        - b22 * b01 * b01
+    )
+    r_raw = 0.5 * det_b / (p * p * p)
+    r_fwd = r_raw.clamp(-1.0, 1.0)
+    if torch.is_grad_enabled() and b.requires_grad:
+        r_bwd = r_raw.clamp(-1.0 + eps_r, 1.0 - eps_r)
+        r = r_fwd.detach() + (r_bwd - r_bwd.detach())
+    else:
+        r = r_fwd
+    phi = torch.acos(r) * (1.0 / 3.0)
+    lam_max = 2.0 * p * torch.cos(phi)
+    lam_min = 2.0 * p * torch.cos(phi + (2.0 * math.pi / 3.0))
+    return lam_min, lam_max
 
 
 def project_realizable(
@@ -41,18 +77,18 @@ def project_realizable(
         b:    Input tensor of shape `(..., 3, 3)`.
         mode: `'clip'` (hard clamp + re-center onto traceless simplex, exact) or
               `'soft_clip'` (smooth differentiable scaling by max violation factor
-              so gradients remain well-behaved).
+              using closed-form 3x3 Cardano/Vieta eigenvalues — zero cuSOLVER overhead).
         eps:  Numerical margin inside the boundary (`1/3 - eps`).
     """
     b_sym = project_symmetric_traceless(b)
     if mode == "soft_clip":
         # Smooth, O(3)-equivariant radial scaling inside the Lumley triangle:
         # Since eigenvalues satisfy sum=0, every eigenvalue lies in [-1/3, 2/3]
-        # iff max_i (-3*lambda_i) <= 1 and max_i (1.5*lambda_i) <= 1.
-        evals = torch.linalg.eigvalsh(b_sym)  # (..., 3), differentiable & O(3)-invariant
+        # iff (-3*lambda_min) <= 1 and (1.5*lambda_max) <= 1.
+        lam_min, lam_max = _sym3x3_traceless_minmax_eig(b_sym)
         limit = 1.0 - eps
-        v_low = (-3.0 * evals).amax(dim=-1)   # <= 1 iff lambda_min >= -1/3
-        v_high = (1.5 * evals).amax(dim=-1)   # <= 1 iff lambda_max <= 2/3
+        v_low = -3.0 * lam_min
+        v_high = 1.5 * lam_max
         violation = torch.maximum(v_low, v_high).clamp(min=1.0)
         scale = (limit / violation).clamp(max=1.0)
         return b_sym * scale.unsqueeze(-1).unsqueeze(-1)

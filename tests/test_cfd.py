@@ -80,3 +80,29 @@ def test_tbnn_training_and_physical_constraints():
     assert metrics["symmetry_max_err"] < 1e-6
     assert metrics["trace_max_err"] < 1e-6
     assert metrics["realizability_violation_rate"] == 0.0
+
+
+def test_realizability_soft_clip_analytic_parity_and_degenerate_grads():
+    torch.manual_seed(7)
+    raw = torch.randn(128, 3, 3, dtype=torch.float64) * 5.0
+    raw[0] = 0.0
+    raw[1] = torch.diag(torch.tensor([2.0, -1.0, -1.0], dtype=torch.float64))
+    raw[2] = torch.diag(torch.tensor([-2.0, 1.0, 1.0], dtype=torch.float64))
+    raw[3] = torch.diag(torch.tensor([1e-10, -5e-11, -5e-11], dtype=torch.float64))
+
+    # Compare against eigvalsh reference in float64 (exact forward parity)
+    b_sym = 0.5 * (raw + raw.transpose(-2, -1))
+    b_sym = b_sym - (b_sym.diagonal(dim1=-2, dim2=-1).sum(-1) / 3.0).unsqueeze(-1).unsqueeze(-1) * torch.eye(3, dtype=torch.float64)
+    ev = torch.linalg.eigvalsh(b_sym)
+    viol = torch.maximum((-3.0 * ev).amax(-1), (1.5 * ev).amax(-1)).clamp(min=1.0)
+    ref = b_sym * ((1.0 - 1e-6) / viol).clamp(max=1.0).unsqueeze(-1).unsqueeze(-1)
+
+    got = project_realizable(raw, mode="soft_clip")
+    assert torch.allclose(got, ref, atol=1e-12, rtol=1e-12)
+
+    # Verify finite gradients at zero and uniaxial degenerate states in both fp32 and f64
+    for dt in (torch.float32, torch.float64):
+        rg = raw.to(dt).clone().detach().requires_grad_(True)
+        out = project_realizable(rg, mode="soft_clip")
+        out.pow(2).sum().backward()
+        assert rg.grad is not None and torch.isfinite(rg.grad).all()
