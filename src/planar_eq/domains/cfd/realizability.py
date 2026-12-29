@@ -2,16 +2,23 @@
 
 from __future__ import annotations
 
-from typing import Dict
+from functools import lru_cache
+from typing import Dict, Optional
 
 import torch
+
+
+@lru_cache(maxsize=16)
+def _eye3_cached(device_type: str, device_index: Optional[int], dtype: torch.dtype) -> torch.Tensor:
+    dev = torch.device(device_type, device_index) if device_index is not None else torch.device(device_type)
+    return torch.eye(3, device=dev, dtype=dtype)
 
 
 def project_symmetric_traceless(t: torch.Tensor) -> torch.Tensor:
     """O(3)-equivariant projection onto symmetric, traceless 3x3 tensors."""
     sym = 0.5 * (t + t.transpose(-2, -1))
-    tr = sym.diagonal(dim1=-2, dim2=-1).sum(dim=-1) / 3.0
-    eye = torch.eye(3, device=t.device, dtype=t.dtype)
+    tr = sym.diagonal(dim1=-2, dim2=-1).sum(dim=-1) * (1.0 / 3.0)
+    eye = _eye3_cached(t.device.type, t.device.index, t.dtype)
     return sym - tr.unsqueeze(-1).unsqueeze(-1) * eye
 
 
@@ -59,13 +66,14 @@ def project_realizable(
         hi = 2.0 / 3.0 - eps
         nu_lo = evals.amin(dim=-1, keepdim=True) - hi
         nu_hi = evals.amax(dim=-1, keepdim=True) - lo
-        for _ in range(50):
+        n_iters = 50 if evals.dtype == torch.float64 else 30
+        for _ in range(n_iters):
             nu_mid = 0.5 * (nu_lo + nu_hi)
             s = evals.sub(nu_mid).clamp(min=lo, max=hi).sum(dim=-1, keepdim=True)
             nu_lo = torch.where(s > 0, nu_mid, nu_lo)
             nu_hi = torch.where(s > 0, nu_hi, nu_mid)
         lam = (evals - 0.5 * (nu_lo + nu_hi)).clamp(min=lo, max=hi)
-        return torch.einsum("...ik,...k,...jk->...ij", evecs, lam, evecs)
+        return (evecs * lam.unsqueeze(-2)) @ evecs.transpose(-2, -1)
 
     raise ValueError(f"Unknown realizability mode {mode!r}. Expected 'soft_clip' or 'clip'.")
 

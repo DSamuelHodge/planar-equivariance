@@ -174,15 +174,11 @@ def extract_protofilament_stacks(
     # (Centroid PCA fails on short multi-protofilament deposits wider than they are tall!)
     M = centroids.shape[0]
     dists = torch.cdist(centroids, centroids)
-    step_vecs = []
-    for i in range(M):
-        for j in range(i + 1, M):
-            d_ij = float(dists[i, j].item())
-            if min_rise <= d_ij <= max_rise:
-                step_vecs.append(centroids[j] - centroids[i])
-    if step_vecs:
-        V = torch.stack(step_vecs, dim=0)
-        # Align signs consistently before averaging (or take top singular vector of V)
+    ii, jj = torch.triu_indices(M, M, offset=1, device=centroids.device)
+    d_pair = dists[ii, jj]
+    step_mask = (d_pair >= min_rise) & (d_pair <= max_rise)
+    if bool(step_mask.any().item()):
+        V = centroids[jj[step_mask]] - centroids[ii[step_mask]]
         _, _, Vh = torch.linalg.svd(V, full_matrices=False)
         axis = Vh[0] / Vh[0].norm().clamp(min=1e-12)
     else:
@@ -192,9 +188,11 @@ def extract_protofilament_stacks(
 
     # Fallback: if protofilaments are slightly curved/twisted, cluster via ~4.75 A adjacency graph
     perp_coords = centroids - torch.outer(centroids @ axis, axis)
-    used = [False] * len(core_chains)
+    perp_dists = torch.cdist(perp_coords, perp_coords)
+    adj = ((dists >= min_rise) & (dists <= max_rise) & (perp_dists < max_centroid_perp)).cpu().tolist()
+    used = [False] * M
     clusters: List[List[int]] = []
-    for i in range(len(core_chains)):
+    for i in range(M):
         if used[i]:
             continue
         # BFS over cross-beta rung neighbors (~4.75 A)
@@ -204,14 +202,11 @@ def extract_protofilament_stacks(
         while queue:
             cur = queue.pop()
             comp.append(cur)
-            for j in range(len(core_chains)):
-                if used[j]:
-                    continue
-                d_ij = float(dists[cur, j].item())
-                if min_rise <= d_ij <= max_rise:
-                    if float((perp_coords[j] - perp_coords[cur]).norm().item()) < max_centroid_perp:
-                        used[j] = True
-                        queue.append(j)
+            row = adj[cur]
+            for j in range(M):
+                if not used[j] and row[j]:
+                    used[j] = True
+                    queue.append(j)
         if len(comp) >= min_rungs:
             clusters.append(comp)
 
@@ -280,24 +275,20 @@ def extend_helical_bundle(sample: ProtofilamentSample, num_layers: int = 18) -> 
     seed_pts = r0[[i0, i1, i2]]  # (3, 3)
 
     theta_rad = math.radians(sample.twist_deg)
-    # Rodrigues rotation formula around `axis`
-    K_mat = torch.tensor(
-        [
-            [0.0, -axis[2].item(), axis[1].item()],
-            [axis[2].item(), 0.0, -axis[0].item()],
-            [-axis[1].item(), axis[0].item(), 0.0],
-        ],
-        dtype=torch.float64,
-    )
-    I3 = torch.eye(3, dtype=torch.float64)
-    strands = []
-    for k in range(num_layers):
-        ang = k * theta_rad
-        R_k = I3 + math.sin(ang) * K_mat + (1.0 - math.cos(ang)) * (K_mat @ K_mat)
-        pts_k = (seed_pts @ R_k.T) + (k * sample.rise_angstrom) * axis
-        strands.append(pts_k)
+    # Vectorized Rodrigues rotation formula around `axis` across all `num_layers` rungs:
+    #   v_rot = v*cos(a) + (axis x v)*sin(a) + axis*(axis . v)*(1 - cos(a))
+    k = torch.arange(num_layers, device=axis.device, dtype=torch.float64)
+    ang = k * theta_rad
+    ca = torch.cos(ang)[:, None, None]  # (K, 1, 1)
+    sa = torch.sin(ang)[:, None, None]  # (K, 1, 1)
+    v = seed_pts.unsqueeze(0)  # (1, 3, 3)
+    ax = axis.view(1, 1, 3)
+    ax_cross_v = torch.linalg.cross(axis.unsqueeze(0).expand_as(seed_pts), seed_pts, dim=-1).unsqueeze(0)
+    ax_dot_v = (seed_pts @ axis).view(1, 3, 1) * ax
+    rotated = v * ca + ax_cross_v * sa + ax_dot_v * (1.0 - ca)  # (K, 3, 3)
+    translated = rotated + (k * sample.rise_angstrom)[:, None, None] * ax
     # (K, 3, 3) -> (3, K, 3)
-    return torch.stack(strands, dim=1)
+    return translated.transpose(0, 1).contiguous()
 
 
 def extract_se3_bundle_features(bundle: torch.Tensor) -> torch.Tensor:

@@ -139,17 +139,22 @@ class PlanarACEBlock(nn.Module):
         A2 = project_stf_rank2(A2_raw, eye=I3)
 
         # Equivariant channel-mixed partners for cross-channel nu=2, 3 contractions
-        A1_b = torch.einsum("oc,bnci->bnoi", self.mix_a1_b, A1)
-        A2_b = torch.einsum("oc,bncij->bnoij", self.mix_a2_b, A2)
-        A2_c = torch.einsum("oc,bncij->bnoij", self.mix_a2_c, A2)
+        A1_b = torch.matmul(self.mix_a1_b, A1.reshape(B, N, C, 3)).reshape(B, N, C, 3)
+        A2_flat = A2.reshape(B, N, C, 9)
+        A2_b = torch.matmul(self.mix_a2_b, A2_flat).reshape(B, N, C, 3, 3)
+        A2_c = torch.matmul(self.mix_a2_c, A2_flat).reshape(B, N, C, 3, 3)
+
+        # Shared intermediate contractions reused for BOTH nu=3 invariants and equivariant updates
+        v1_t2v1 = torch.matmul(A2, A1_b.unsqueeze(-1)).squeeze(-1)  # (B, N, C, 3)
+        t2_prod = torch.matmul(A2, A2_b)  # (B, N, C, 3, 3)
 
         # nu=1, 2, 3 Brauer-trace scalar invariants (strictly O(3) reflection-invariant)
         nu1_s0 = A0
         nu2_s00 = A0 * A0
         nu2_v1v1 = (A1 * A1_b).sum(dim=-1)
         nu2_t2t2 = (A2 * A2_b).sum(dim=(-2, -1))
-        nu3_v1t2v1 = torch.einsum("bnci,bncij,bncj->bnc", A1, A2, A1_b)
-        nu3_t2cube = torch.einsum("bncij,bncjk,bncki->bnc", A2, A2_b, A2_c)
+        nu3_v1t2v1 = (A1 * v1_t2v1).sum(dim=-1)
+        nu3_t2cube = (t2_prod * A2_c.transpose(-2, -1)).sum(dim=(-2, -1))
         nu3_s0v1v1 = A0 * (A1 * A1).sum(dim=-1)
         nu3_s0t2t2 = A0 * (A2 * A2).sum(dim=(-2, -1))
 
@@ -166,16 +171,15 @@ class PlanarACEBlock(nn.Module):
 
         # nu=1, 2 equivariant vector (1o) update
         v1_s0v1 = A0.unsqueeze(-1) * A1_b
-        v1_t2v1 = torch.einsum("bncij,bncj->bnci", A2, A1_b)
         v1_cat = torch.cat([A1, v1_s0v1, v1_t2v1], dim=2)  # (B, N, 3C, 3)
-        dV1 = torch.einsum("oc,bnci->bnoi", self.out_v1, v1_cat)
+        dV1 = torch.matmul(self.out_v1, v1_cat)
 
         # nu=1, 2 equivariant STF rank-2 (2e) update
         t2_s0t2 = A0[..., None, None] * A2_b
-        t2_v1v1 = project_stf_rank2(torch.einsum("bnci,bncj->bncij", A1, A1_b), eye=I3)
-        t2_t2t2 = project_stf_rank2(torch.einsum("bncik,bnckj->bncij", A2, A2_b), eye=I3)
+        t2_v1v1 = project_stf_rank2(A1.unsqueeze(-1) * A1_b.unsqueeze(-2), eye=I3)
+        t2_t2t2 = project_stf_rank2(t2_prod, eye=I3)
         t2_cat = torch.cat([A2, t2_s0t2, t2_v1v1, t2_t2t2], dim=2)  # (B, N, 4C, 3, 3)
-        dT2 = torch.einsum("oc,bncij->bnoij", self.out_t2, t2_cat)
+        dT2 = torch.matmul(self.out_t2, t2_cat.reshape(B, N, 4 * C, 9)).reshape(B, N, C, 3, 3)
 
         V1_new = (dV1 if V1 is None else (V1 + dV1)) * m[:, :, None, None]
         T2_new = (dT2 if T2 is None else (T2 + dT2)) * m[:, :, None, None, None]

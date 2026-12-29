@@ -78,7 +78,11 @@ class InvariantGatedPlanarClosure(nn.Module):
     def forward(self, S: torch.Tensor, Omega: torch.Tensor) -> torch.Tensor:
         x = torch.stack([S, Omega], dim=1)  # (B, 2, 3, 3)
         B, C = x.shape[:2]
-        x_quad = torch.einsum("ncab,ndkl->ncdabkl", x, x).reshape(B, C * C, 3, 3, 3, 3)
+        # Outer product X ⊗ X: (B, C*C, 3, 3, 3, 3) via flat matmul-free broadcast
+        x_flat = x.reshape(B, C, 9)
+        x_quad = (x_flat.unsqueeze(2).unsqueeze(-1) * x_flat.unsqueeze(1).unsqueeze(-2)).reshape(
+            B, C * C, 3, 3, 3, 3
+        )
 
         inv = self.invariant_branch(x_quad)  # (B, n_invariants)
         inv_scaled = torch.sign(inv) * torch.log1p(inv.abs())
@@ -89,9 +93,8 @@ class InvariantGatedPlanarClosure(nn.Module):
         t_quad = self.quad_tensors(x_quad)
 
         b_raw = (
-            torch.einsum("bc,bcij->bij", g_lin, t_lin)
-            + torch.einsum("bc,bcij->bij", g_quad, t_quad)
-        )
+            g_lin[:, :, None, None] * t_lin + g_quad[:, :, None, None] * t_quad
+        ).sum(dim=1)
         if self.realizable:
             return project_realizable(b_raw, mode=self.realizability_mode)
         return project_symmetric_traceless(b_raw)

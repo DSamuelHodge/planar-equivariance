@@ -5,7 +5,7 @@ import math
 import pytest
 import torch
 
-from planar_eq.topology import KauffmanBraidReadout, fibonacci_sphere
+from planar_eq.topology import KauffmanBraidReadout, encode_curve_pool_braids, fibonacci_sphere
 from planar_eq.generative import (
     TopoAdaLNConditioner,
     TopoConditionedFlowNet,
@@ -13,7 +13,9 @@ from planar_eq.generative import (
     make_kauffman_curve_readout,
     sample_cfg,
     sample_smc_steered,
+    sample_smc_steered_batched,
 )
+from planar_eq.generative.flow_guidance import _cfg_velocity
 
 
 def _trefoil(n: int = 24, handedness: int = 1) -> torch.Tensor:
@@ -139,3 +141,68 @@ def test_sample_smc_steered_with_real_kauffman_readout(exact_sde_drift):
     assert len(res.ess_history) > 0
     best_idx = int(torch.argmin(res.final_scores).item())
     assert torch.allclose(res.best_sample, res.all_particles[best_idx])
+
+
+def test_fused_cfg_velocity_exact_parity():
+    torch.manual_seed(9)
+    model = TopoConditionedFlowNet(topo_dim=5, hidden_dim=32, num_layers=2, num_heads=4, cfg_drop_prob=0.8).double()
+    model.train()  # verify force_drop_mask overrides stochastic CFG dropout
+    x = torch.randn(5, 16, 3, dtype=torch.float64)
+    t = torch.rand(5, dtype=torch.float64)
+    c = torch.randn(5, 5, dtype=torch.float64)
+    no_drop = torch.zeros(5, dtype=torch.bool)
+    with torch.no_grad():
+        v_ref = model(x, t, None) + 2.5 * (model(x, t, c, force_drop_mask=no_drop) - model(x, t, None))
+        v_fused = _cfg_velocity(model, x, t, c, 2.5)
+    assert torch.allclose(v_fused, v_ref, atol=1e-13, rtol=1e-13)
+
+
+def test_make_kauffman_curve_readout_fast_matches_reference():
+    torch.manual_seed(11)
+    dirs = fibonacci_sphere(10)
+    readout = KauffmanBraidReadout(out_dim=2, num_strands=2, q_mode="unit_circle", q_init_gamma=0.6).eval()
+    fast_fn = make_kauffman_curve_readout(readout, dirs, closed=True, max_strands=2)
+    curves = torch.stack([_trefoil(n=20, handedness=1 if i % 2 == 0 else -1) for i in range(6)], dim=0).double()
+    curves = curves + 0.05 * torch.randn_like(curves)
+    with torch.no_grad():
+        f_fast = fast_fn(curves)
+        braids = [encode_curve_pool_braids(curves[i], dirs, closed=True, max_strands=2) for i in range(6)]
+        f_ref = readout.forward_features(braids)
+    assert torch.allclose(f_fast, f_ref, atol=1e-13, rtol=1e-13)
+
+
+@pytest.mark.parametrize("anneal_beta", [False, True])
+def test_sample_smc_steered_batched_and_anneal_beta(anneal_beta):
+    torch.manual_seed(13)
+    dirs = fibonacci_sphere(8)
+    readout = KauffmanBraidReadout(out_dim=2, num_strands=2, q_mode="unit_circle", q_init_gamma=0.6).eval()
+    readout_fn = make_kauffman_curve_readout(readout, dirs, closed=True, max_strands=2)
+    c_target = readout_fn(_trefoil(n=20, handedness=1).unsqueeze(0)).squeeze(0).float()
+
+    model = TopoConditionedFlowNet(topo_dim=c_target.shape[0], hidden_dim=32, num_layers=1, num_heads=4).eval()
+    res = sample_smc_steered_batched(
+        model,
+        readout_fn,
+        c_target,
+        num_points=20,
+        num_samples=4,
+        num_particles=6,
+        num_steps=10,
+        cfg_scale=1.5,
+        beta=15.0,
+        anneal_beta=anneal_beta,
+        steer_t_range=(0.4, 0.9),
+        steer_every=2,
+        sde_noise=0.08,
+        exact_sde_drift=True,
+    )
+    assert res.best_samples.shape == (4, 20, 3)
+    assert res.all_particles.shape == (4, 6, 20, 3)
+    assert res.final_scores.shape == (4, 6)
+    assert res.num_resamples.shape == (4,)
+    assert res.ess_history.shape[1] == 4 and res.ess_history.shape[0] > 0
+    assert torch.isfinite(res.all_particles).all()
+    assert torch.isfinite(res.final_scores).all()
+    best_idx = torch.argmin(res.final_scores, dim=-1)
+    for s in range(4):
+        assert torch.allclose(res.best_samples[s], res.all_particles[s, best_idx[s]])

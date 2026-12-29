@@ -720,3 +720,14 @@ def test_mps_vqe_L128_and_q_to_1_finite_grads():
         en.backward()
         assert torch.isfinite(en)
         assert v.gamma.grad is not None and torch.isfinite(v.gamma.grad)
+
+
+def test_biorthogonal_self_ref_exact_parity():
+    torch.manual_seed(21)
+    q_c = cmath.exp(1j * 0.6)
+    hb = build_pauli_xxz_bond(q=q_c, J=1.0, dtype=torch.complex128)
+    cores = torch.randn(10, 4, 2, 4, dtype=torch.complex128) * 0.3
+    e_self, ov_self = compute_biorthogonal_expectation(cores, cores, hb)
+    e_sep, ov_sep = compute_biorthogonal_expectation(cores, cores.clone(), hb)
+    assert torch.allclose(e_self, e_sep, atol=1e-13, rtol=1e-13)
+    assert torch.allclose(ov_self, ov_sep, atol=1e-13, rtol=1e-13)

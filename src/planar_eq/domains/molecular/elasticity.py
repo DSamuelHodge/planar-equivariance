@@ -50,7 +50,14 @@ class CartesianElasticityMPNN(nn.Module):
     ) -> None:
         super().__init__()
         self.c = tensor_channels
-        self.register_buffer("eye3", torch.eye(3))
+        eye3 = torch.eye(3)
+        self.register_buffer("eye3", eye3)
+        self.register_buffer("iso_bulk", torch.einsum("ij,kl->ijkl", eye3, eye3).unsqueeze(0), persistent=False)
+        self.register_buffer(
+            "iso_shear",
+            (torch.einsum("ik,jl->ijkl", eye3, eye3) + torch.einsum("il,jk->ijkl", eye3, eye3)).unsqueeze(0),
+            persistent=False,
+        )
         self.rbf = _build_radial_basis(radial_basis, num_rbf=num_rbf, r_max=r_max)
         self.species_emb = nn.Embedding(num_species, emb_dim)
         self.norm1 = nn.LayerNorm(emb_dim)
@@ -196,10 +203,10 @@ class CartesianElasticityMPNN(nn.Module):
 
         h = self.species_emb(species)  # (B, N, emb_dim)
         hi = h.unsqueeze(2).expand(B, N, K, -1)
+        batch_ar = torch.arange(B, device=species.device)[:, None, None] if nbr_idx is not None else None
         if nbr_idx is None:
             hj = h.unsqueeze(1).expand(B, N, K, -1)
         else:
-            batch_ar = torch.arange(B, device=species.device)[:, None, None]
             hj = h[batch_ar, nbr_idx]
 
         I3 = self.eye3.to(device=dist.device, dtype=dist.dtype)
@@ -229,7 +236,6 @@ class CartesianElasticityMPNN(nn.Module):
             H2_nbr = H2.unsqueeze(1).expand(B, N, K, C, 3, 3)
             hj2 = h.unsqueeze(1).expand(B, N, K, -1)
         else:
-            batch_ar = torch.arange(B, device=species.device)[:, None, None]
             H2_nbr = H2[batch_ar, nbr_idx]
             hj2 = h[batch_ar, nbr_idx]
 
@@ -262,12 +268,14 @@ class CartesianElasticityMPNN(nn.Module):
         g_h2 = (1.0 + gates[..., 3 : 3 + C]) * m.unsqueeze(-1)
         g_h4 = ((1.0 + gates[..., 3 + C :]) * m.unsqueeze(-1)).reshape(B, N, C, C)
 
-        H2_pool = torch.einsum("nac,nacij->ncij", g_h2, H2) / pool_denom[:, None, None, None]
+        H2_pool = (g_h2[:, :, :, None, None] * H2).sum(dim=1) / pool_denom[:, None, None, None]
         H4_mb_pool = (
             torch.einsum("nacd,nacij,nadpq->ncdijpq", g_h4, H2, H2).reshape(B, CC, 3, 3, 3, 3)
             / pool_denom[:, None, None, None, None, None]
         )
-        H4_mb_compact = torch.einsum("oc,bcijkl->boijkl", self.rank4_mb_mix, H4_mb_pool)
+        H4_mb_compact = torch.matmul(
+            self.rank4_mb_mix, H4_mb_pool.reshape(B, CC, 81)
+        ).reshape(B, self.rank4_mb_mix.shape[0], 3, 3, 3, 3)
 
         stress = (
             (g_iso.sum(dim=1) / pool_denom.unsqueeze(-1)).unsqueeze(-1) * I3.unsqueeze(0)
@@ -283,10 +291,8 @@ class CartesianElasticityMPNN(nn.Module):
         #   many-body (0e+2e+4e): readout_stiff_4_mb(H4_mb_compact) (11 exact Voigt diagrams)
         lam = (lam_atom.sum(dim=1) / pool_denom.unsqueeze(-1)).view(B, 1, 1, 1, 1)
         mu = (mu_atom.sum(dim=1) / pool_denom.unsqueeze(-1)).view(B, 1, 1, 1, 1)
-        iso_bulk = torch.einsum("ij,kl->ijkl", I3, I3).unsqueeze(0)
-        iso_shear = (
-            torch.einsum("ik,jl->ijkl", I3, I3) + torch.einsum("il,jk->ijkl", I3, I3)
-        ).unsqueeze(0)
+        iso_bulk = self.iso_bulk.to(device=dist.device, dtype=dist.dtype)
+        iso_shear = self.iso_shear.to(device=dist.device, dtype=dist.dtype)
 
         stiff = (
             lam * iso_bulk
@@ -350,7 +356,14 @@ class CartesianACEElasticityMPNN(nn.Module):
     ) -> None:
         super().__init__()
         self.c = tensor_channels
-        self.register_buffer("eye3", torch.eye(3))
+        eye3 = torch.eye(3)
+        self.register_buffer("eye3", eye3)
+        self.register_buffer("iso_bulk", torch.einsum("ij,kl->ijkl", eye3, eye3).unsqueeze(0), persistent=False)
+        self.register_buffer(
+            "iso_shear",
+            (torch.einsum("ik,jl->ijkl", eye3, eye3) + torch.einsum("il,jk->ijkl", eye3, eye3)).unsqueeze(0),
+            persistent=False,
+        )
         self.rbf = _build_radial_basis(radial_basis, num_rbf=num_rbf, r_max=r_max)
         self.species_emb = nn.Embedding(num_species, emb_dim)
 
@@ -442,12 +455,14 @@ class CartesianACEElasticityMPNN(nn.Module):
         g_h2 = (1.0 + gates[..., 3 : 3 + C]) * m.unsqueeze(-1)
         g_h4 = ((1.0 + gates[..., 3 + C :]) * m.unsqueeze(-1)).reshape(B, N, C, C)
 
-        H2_pool = torch.einsum("nac,nacij->ncij", g_h2, T2) / pool_denom[:, None, None, None]
+        H2_pool = (g_h2[:, :, :, None, None] * T2).sum(dim=1) / pool_denom[:, None, None, None]
         H4_mb_pool = (
             torch.einsum("nacd,nacij,nadpq->ncdijpq", g_h4, T2, T2).reshape(B, CC, 3, 3, 3, 3)
             / pool_denom[:, None, None, None, None, None]
         )
-        H4_mb_compact = torch.einsum("oc,bcijkl->boijkl", self.rank4_mb_mix, H4_mb_pool)
+        H4_mb_compact = torch.matmul(
+            self.rank4_mb_mix, H4_mb_pool.reshape(B, CC, 81)
+        ).reshape(B, self.rank4_mb_mix.shape[0], 3, 3, 3, 3)
 
         stress = symmetrize_rank2(
             (g_iso.sum(dim=1) / pool_denom.unsqueeze(-1)).unsqueeze(-1) * I3.unsqueeze(0)
@@ -456,10 +471,8 @@ class CartesianACEElasticityMPNN(nn.Module):
 
         lam = (lam_atom.sum(dim=1) / pool_denom.unsqueeze(-1)).view(B, 1, 1, 1, 1)
         mu = (mu_atom.sum(dim=1) / pool_denom.unsqueeze(-1)).view(B, 1, 1, 1, 1)
-        iso_bulk = torch.einsum("ij,kl->ijkl", I3, I3).unsqueeze(0)
-        iso_shear = (
-            torch.einsum("ik,jl->ijkl", I3, I3) + torch.einsum("il,jk->ijkl", I3, I3)
-        ).unsqueeze(0)
+        iso_bulk = self.iso_bulk.to(device=rel_pos.device, dtype=rel_pos.dtype)
+        iso_shear = self.iso_shear.to(device=rel_pos.device, dtype=rel_pos.dtype)
         stiff = symmetrize_voigt(
             lam * iso_bulk
             + mu * iso_shear

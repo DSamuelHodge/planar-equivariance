@@ -9,7 +9,7 @@ import numpy as np
 import torch
 from torch.utils.data import Dataset
 
-from planar_eq.domains.cfd.realizability import project_realizable
+from planar_eq.domains.cfd.realizability import _eye3_cached, project_realizable
 
 
 def sample_incompressible_flow_gradients(
@@ -20,8 +20,8 @@ def sample_incompressible_flow_gradients(
     """Sample random traceless velocity gradients and decompose into `(S, Omega)`."""
     gen = torch.Generator().manual_seed(seed) if seed is not None else None
     grad_u = torch.randn(batch_size, 3, 3, generator=gen) * scale
-    tr = grad_u.diagonal(dim1=-2, dim2=-1).sum(dim=-1) / 3.0
-    grad_u = grad_u - tr.unsqueeze(-1).unsqueeze(-1) * torch.eye(3)
+    tr = grad_u.diagonal(dim1=-2, dim2=-1).sum(dim=-1) * (1.0 / 3.0)
+    grad_u = grad_u - tr.unsqueeze(-1).unsqueeze(-1) * _eye3_cached("cpu", None, grad_u.dtype)
 
     S = 0.5 * (grad_u + grad_u.transpose(-2, -1))
     Omega = 0.5 * (grad_u - grad_u.transpose(-2, -1))
@@ -34,7 +34,7 @@ def nonlinear_pope_target(
     enforce_realizable: bool = True,
 ) -> torch.Tensor:
     """Synthetic nonlinear eddy-viscosity target over Pope's integrity basis."""
-    eye = torch.eye(3, device=S.device, dtype=S.dtype)
+    eye = _eye3_cached(S.device.type, S.device.index, S.dtype)
     S2 = S @ S
     O2 = Omega @ Omega
     tr_S2 = S2.diagonal(dim1=-2, dim2=-1).sum(dim=-1)

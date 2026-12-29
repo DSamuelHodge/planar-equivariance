@@ -22,6 +22,7 @@ class GaussianRadialBasis(nn.Module):
         super().__init__()
         self.num_rbf = num_rbf
         self.r_max = r_max
+        self.inv_r_max = 1.0 / r_max
         self.smooth_envelope = smooth_envelope
         # Quadratic spacing puts finer resolution at short range where 1/r^2, 1/r^3 vary fastest
         u = torch.linspace(0.0, 1.0, num_rbf)
@@ -32,14 +33,14 @@ class GaussianRadialBasis(nn.Module):
 
     def forward(self, dist: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor]:
         """Return `(rbf, cutoff)` for pairwise distances `dist: (*shape)`."""
-        x = (dist / self.r_max).clamp(max=1.0)
+        x = (dist * self.inv_r_max).clamp(max=1.0)
         if self.smooth_envelope:
             # C^2-smooth polynomial envelope: f(1)=f'(1)=f''(1)=0 for exact double-backprop forces
             x3 = x * x * x
             cutoff = 1.0 - 10.0 * x3 + 15.0 * x3 * x - 6.0 * x3 * x * x
         else:
             cutoff = 0.5 * (torch.cos(math.pi * x) + 1.0)
-        cutoff = cutoff * (dist < self.r_max).to(dist.dtype) * (dist > 1e-4).to(dist.dtype)
+        cutoff = cutoff * ((dist < self.r_max) & (dist > 1e-4)).to(dist.dtype)
         diff = dist.unsqueeze(-1) - self.centers
         rbf = torch.exp(-self.gamma * diff * diff) * cutoff.unsqueeze(-1)
         return rbf, cutoff
@@ -62,6 +63,7 @@ class BesselRadialBasis(nn.Module):
         super().__init__()
         self.num_rbf = num_rbf
         self.r_max = r_max
+        self.inv_r_max = 1.0 / r_max
         self.norm = math.sqrt(2.0 / r_max)
         freqs = torch.arange(1, num_rbf + 1, dtype=torch.float32) * (math.pi / r_max)
         if trainable:
@@ -71,11 +73,11 @@ class BesselRadialBasis(nn.Module):
 
     def forward(self, dist: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor]:
         """Return `(rbf, cutoff)` for pairwise distances `dist: (*shape)`."""
-        x = (dist / self.r_max).clamp(max=1.0)
+        x = (dist * self.inv_r_max).clamp(max=1.0)
         x3 = x * x * x
-        cutoff = (1.0 - 10.0 * x3 + 15.0 * x3 * x - 6.0 * x3 * x * x) * (dist < self.r_max).to(
-            dist.dtype
-        ) * (dist > 1e-4).to(dist.dtype)
+        cutoff = (1.0 - 10.0 * x3 + 15.0 * x3 * x - 6.0 * x3 * x * x) * (
+            (dist < self.r_max) & (dist > 1e-4)
+        ).to(dist.dtype)
         d_safe = dist.clamp(min=1e-4).unsqueeze(-1)
         rbf = (self.norm * torch.sin(d_safe * self.freqs.to(dist.dtype)) / d_safe) * cutoff.unsqueeze(-1)
         return rbf, cutoff

@@ -6,14 +6,15 @@ import torch
 import torch.nn as nn
 
 from planar_eq.core.layers import MatrixFreePlanarLinear
-from planar_eq.core.ops import symplectic_form
 
 
 def symplectic_inner_product(z1: torch.Tensor, z2: torch.Tensor) -> torch.Tensor:
     """Compute canonical symplectic 2-form `omega(z1, z2) = z1^T J z2` for `z1, z2: (..., 2d)`."""
     n = z1.shape[-1]
-    J = symplectic_form(n, device=z1.device, dtype=z1.dtype)
-    return torch.einsum("...i,ij,...j->...", z1, J, z2)
+    if n % 2 != 0:
+        raise ValueError(f"Sp(n) requires even dimension n, got {n}.")
+    m = n // 2
+    return (z1[..., :m] * z2[..., m:] - z1[..., m:] * z2[..., :m]).sum(dim=-1)
 
 
 def sample_random_symplectic(
@@ -107,17 +108,15 @@ class SymplecticPlanarFlow(nn.Module):
 
     def forward(self, z1: torch.Tensor, z2: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         # Order-2 outer product tensor X = z1 ⊗ z2: (B, 1, n, n)
-        x2 = torch.einsum("bi,bj->bij", z1, z2).unsqueeze(1)
+        x2 = (z1.unsqueeze(-1) * z2.unsqueeze(-2)).unsqueeze(1)
         inv = self.inv_layer(x2)  # (B, n_invariants)
         inv_scaled = torch.sign(inv) * torch.log1p(inv.abs())
-        gates = self.gate_mlp(inv_scaled)
-        g1, g2 = gates.chunk(2, dim=-1)  # each (B, vector_channels)
+        gates = self.gate_mlp(inv_scaled).view(z1.shape[0], 2, -1)  # (B, 2, vector_channels)
 
         z_stack = torch.stack([z1, z2], dim=1)  # (B, 2, n)
         vecs = self.vec_layer(z_stack)  # (B, vector_channels, n)
-        dz1 = torch.einsum("bc,bci->bi", g1, vecs)
-        dz2 = torch.einsum("bc,bci->bi", g2, vecs)
-        return dz1, dz2
+        dz = torch.bmm(gates, vecs)  # (B, 2, n)
+        return dz[:, 0], dz[:, 1]
 
 
 def rk4_step(

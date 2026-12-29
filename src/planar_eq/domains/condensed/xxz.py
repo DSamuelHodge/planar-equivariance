@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import math
-from typing import List, Tuple, Union
+from collections import OrderedDict
+from functools import lru_cache
+from typing import List, Optional, Tuple, Union
 
 import torch
 import torch.nn as nn
@@ -79,6 +81,35 @@ def safe_svd(A: torch.Tensor):
     return SafeSVD.apply(A)
 
 
+@lru_cache(maxsize=16)
+def _pauli_xxz_mats_cached(
+    device_type: str,
+    device_index: Optional[int],
+    dtype: torch.dtype,
+) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    dev = torch.device(device_type, device_index) if device_index is not None else torch.device(device_type)
+    I2 = torch.eye(2, device=dev, dtype=dtype)
+    sx = torch.tensor([[0.0, 1.0], [1.0, 0.0]], device=dev, dtype=dtype)
+    sy_sy = torch.tensor(
+        [
+            [0.0, 0.0, 0.0, -1.0],
+            [0.0, 0.0, 1.0, 0.0],
+            [0.0, 1.0, 0.0, 0.0],
+            [-1.0, 0.0, 0.0, 0.0],
+        ],
+        device=dev,
+        dtype=dtype,
+    )
+    sz = torch.tensor([[1.0, 0.0], [0.0, -1.0]], device=dev, dtype=dtype)
+    return (
+        torch.kron(sx, sx) + sy_sy,
+        torch.kron(sz, sz) - torch.eye(4, device=dev, dtype=dtype),
+        torch.kron(sz, I2) - torch.kron(I2, sz),
+        sz,
+        I2,
+    )
+
+
 def build_pauli_xxz_bond(
     q: complex | float | torch.Tensor,
     J: float = 1.0,
@@ -95,40 +126,35 @@ def build_pauli_xxz_bond(
     if dtype is None:
         dtype = torch.complex64 if is_c else torch.float32
     q_t = q_t.to(device=device, dtype=dtype)
+    dev = q_t.device
 
-    I2 = torch.eye(2, device=device, dtype=dtype)
-    sx = torch.tensor([[0.0, 1.0], [1.0, 0.0]], device=device, dtype=dtype)
-    sy_sy = torch.tensor(
-        [
-            [0.0, 0.0, 0.0, -1.0],
-            [0.0, 0.0, 1.0, 0.0],
-            [0.0, 1.0, 0.0, 0.0],
-            [-1.0, 0.0, 0.0, 0.0],
-        ],
-        device=device,
-        dtype=dtype,
-    )
-    sz = torch.tensor([[1.0, 0.0], [0.0, -1.0]], device=device, dtype=dtype)
+    xy_term, zz_term, zb_term, _, _ = _pauli_xxz_mats_cached(dev.type, dev.index, dtype)
+    inv_q = 1.0 / q_t
+    delta = 0.5 * (q_t + inv_q)
+    h_boundary = 0.5 * (q_t - inv_q)
 
-    delta = 0.5 * (q_t + 1.0 / q_t)
-    h_boundary = 0.5 * (q_t - 1.0 / q_t)
+    return 0.5 * J * (xy_term + delta * zz_term - h_boundary * zb_term)
 
-    return 0.5 * J * (
-        torch.kron(sx, sx)
-        + sy_sy
-        + delta * (torch.kron(sz, sz) - torch.eye(4, device=device, dtype=dtype))
-        - h_boundary * (torch.kron(sz, I2) - torch.kron(I2, sz))
-    )
+
+@lru_cache(maxsize=16)
+def _build_sz_total_diag_cached(
+    L: int,
+    device_type: str,
+    device_index: Optional[int],
+    dtype: torch.dtype,
+) -> torch.Tensor:
+    dev = torch.device(device_type, device_index) if device_index is not None else torch.device(device_type)
+    idx = torch.arange(1 << L, device=dev, dtype=torch.long)
+    shifts = torch.arange(L, device=dev, dtype=torch.long)
+    bits = (idx.unsqueeze(1) >> shifts.unsqueeze(0)) & 1  # (2^L, L) in {0, 1}
+    # spin-up (bit 0) -> +1, spin-down (bit 1) -> -1
+    return (1 - 2 * bits).sum(dim=1).to(dtype=dtype)
 
 
 def build_sz_total_diag(L: int, device=None, dtype: torch.dtype = torch.float32) -> torch.Tensor:
     """Return the exact diagonal of `sum_{i=0}^{L-1} sigma_i^z` as a length-`2^L` tensor."""
-    idx = torch.arange(1 << L, device=device, dtype=torch.long)
-    shifts = torch.arange(L, device=device, dtype=torch.long)
-    bits = (idx.unsqueeze(1) >> shifts.unsqueeze(0)) & 1  # (2^L, L) in {0, 1}
-    # spin-up (bit 0) -> +1, spin-down (bit 1) -> -1
-    sz_sum = (1 - 2 * bits).sum(dim=1).to(dtype=dtype)
-    return sz_sum
+    dev = torch.device(device) if device is not None else torch.device("cpu")
+    return _build_sz_total_diag_cached(L, dev.type, dev.index, dtype)
 
 
 def apply_xxz_matrix_free(
@@ -150,7 +176,7 @@ def apply_xxz_matrix_free(
         left = 1 << i
         right = 1 << (L - i - 2)
         v = x.reshape(B, left, 4, right)
-        out = out + torch.einsum("ij,bljr->blir", h_bond, v).reshape(B, 1 << L)
+        out = out + torch.matmul(h_bond, v).reshape(B, 1 << L)
     if isinstance(h_z, torch.Tensor) or h_z != 0.0:
         sz_diag = build_sz_total_diag(L, device=x.device, dtype=x.real.dtype if torch.is_complex(x) else x.dtype)
         out = out + (h_z * sz_diag).unsqueeze(0) * x
@@ -484,6 +510,42 @@ def _hybrid_blocked_envs(
     return L_env, log_L, R_env, log_R, norm_sq, log_Z
 
 
+def _mps_self_envs(
+    C: torch.Tensor,
+    env_mode: str = "auto",
+    block_size: int = 4,
+) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Compute full normalized left/right self-environments `(L_env, log_L, R_env, log_R, norm_sq, log_Z)`."""
+    L, chi, _, _ = C.shape
+    device, dtype = C.device, C.dtype
+    real_dtype = C.real.dtype if torch.is_complex(C) else dtype
+
+    mode = env_mode
+    if mode == "auto":
+        if chi <= 8:
+            mode = "kogge_stone"
+        elif chi <= 16 and L >= 16:
+            mode = "hybrid"
+        else:
+            mode = "sequential"
+
+    if mode == "hybrid":
+        return _hybrid_blocked_envs(C, block_size=block_size)
+    if mode == "kogge_stone":
+        D = chi * chi
+        T = torch.einsum("sadc,sbde->sabce", C, C.conj()).reshape(L, D, D)
+        P, log_P, Q, log_Q = _parallel_scan_both(T)
+        e0 = torch.zeros((1, chi, chi), device=device, dtype=dtype)
+        e0[0, 0, 0] = 1.0
+        zero_log = torch.zeros((1,), device=device, dtype=real_dtype)
+        L_env = torch.cat([e0, P[:, 0, :].reshape(L, chi, chi)], dim=0)
+        log_L = torch.cat([zero_log, log_P], dim=0)
+        R_env = torch.cat([Q[:, :, 0].reshape(L, chi, chi), e0], dim=0)
+        log_R = torch.cat([log_Q, zero_log], dim=0)
+        return L_env, log_L, R_env, log_R, P[L - 1, 0, 0], log_P[L - 1]
+    return _sequential_envs(C)
+
+
 def compute_biorthogonal_expectation(
     cores_left: Union[torch.Tensor, List[torch.Tensor]],
     cores_right: Union[torch.Tensor, List[torch.Tensor]],
@@ -499,8 +561,9 @@ def compute_biorthogonal_expectation(
 
     Returns `(energy, overlap_ratio)` where `overlap_ratio = |<psi_L|psi_R>|^2 / (||psi_L||^2 ||psi_R||^2)`.
     """
+    is_self_ref = cores_left is cores_right
     C_L = _stack_cores(cores_left)
-    C_R = _stack_cores(cores_right)
+    C_R = C_L if is_self_ref else _stack_cores(cores_right)
     if C_L.shape != C_R.shape:
         raise ValueError(
             f"cores_left shape {tuple(C_L.shape)} must match cores_right shape {tuple(C_R.shape)}."
@@ -510,7 +573,7 @@ def compute_biorthogonal_expectation(
     dtype = torch.promote_types(C_L.dtype, C_R.dtype)
     dtype = torch.promote_types(dtype, h_bond.dtype)
     C_L = C_L.to(dtype=dtype, device=device)
-    C_R = C_R.to(dtype=dtype, device=device)
+    C_R = C_L if is_self_ref else C_R.to(dtype=dtype, device=device)
     hb = h_bond.reshape(2, 2, 2, 2).to(dtype=dtype, device=device)
     real_dtype = C_R.real.dtype if torch.is_complex(C_R) else dtype
 
@@ -573,19 +636,22 @@ def compute_biorthogonal_expectation(
     ov_safe = ov_raw + torch.where(ov_raw.abs() < eps, torch.full_like(ov_raw, eps), torch.zeros_like(ov_raw))
 
     theta_R = torch.einsum("badc,bces->bades", C_R[:-1], C_R[1:])
-    theta_L = torch.einsum("badc,bces->bades", C_L[:-1], C_L[1:])
+    theta_L = theta_R if is_self_ref else torch.einsum("badc,bces->bades", C_L[:-1], C_L[1:])
     h_theta_R = torch.einsum("ijde,blder->blijr", hb, theta_R)
 
     scale = torch.exp((log_L_bonds + log_R_bonds - log_ov).clamp(min=-60.0, max=60.0))
     e_raw = torch.einsum("bac,baijr,bcijs,brs->b", L_bonds, h_theta_R, theta_L.conj(), R_bonds)
     energy = ((e_raw * scale) / ov_safe).sum()
 
-    # Normalized overlap ratio |<psi_L|psi_R>|^2 / (||psi_L||^2 ||psi_R||^2)
-    _, _, _, _, norm_R, log_ZR = _overlap_envs(C_R, C_R)
-    _, _, _, _, norm_L, log_ZL = _overlap_envs(C_L, C_L)
-    log_ratio = (2.0 * log_ov - log_ZR - log_ZL).clamp(min=-80.0, max=80.0)
-    ov_mag = ov_raw.abs().pow(2) / (norm_R.real * norm_L.real).clamp(min=1e-24)
-    overlap_ratio = (ov_mag * torch.exp(log_ratio)).clamp(min=0.0, max=1.0)
+    if is_self_ref:
+        overlap_ratio = torch.ones((), device=device, dtype=real_dtype)
+    else:
+        # Normalized overlap ratio |<psi_L|psi_R>|^2 / (||psi_L||^2 ||psi_R||^2)
+        _, _, _, _, norm_R, log_ZR = _overlap_envs(C_R, C_R)
+        _, _, _, _, norm_L, log_ZL = _overlap_envs(C_L, C_L)
+        log_ratio = (2.0 * log_ov - log_ZR - log_ZL).clamp(min=-80.0, max=80.0)
+        ov_mag = ov_raw.abs().pow(2) / (norm_R.real * norm_L.real).clamp(min=1e-24)
+        overlap_ratio = (ov_mag * torch.exp(log_ratio)).clamp(min=0.0, max=1.0)
     return energy, overlap_ratio
 
 
@@ -691,19 +757,19 @@ def build_xxz_mpo_tensors(
     W_base = W_base.permute(0, 2, 3, 1)
 
     scalar_site = ((L - 1) * alpha - E_t) / float(L)
-    W_list = []
-    for site in range(L):
-        b_site = hz_t
-        if site == 0:
-            b_site = b_site + beta
-        if site == L - 1:
-            b_site = b_site - beta
-        corner = scalar_site * I2 + b_site * sz
-        # Out-of-place update of W[0, :, :, 4]
-        top_row = torch.cat([W_base[0:1, :, :, :4], corner.view(1, 2, 2, 1)], dim=-1)
-        W_site = torch.cat([top_row, W_base[1:]], dim=0)
-        W_list.append(W_site)
-    return torch.stack(W_list, dim=0)
+    b_sites = hz_t.expand(L)
+    if L == 1:
+        b_all = b_sites
+    elif L == 2:
+        b_all = b_sites + torch.stack([beta, -beta])
+    else:
+        b_all = b_sites + torch.cat(
+            [beta.unsqueeze(0), torch.zeros(L - 2, device=device, dtype=dtype), (-beta).unsqueeze(0)]
+        )
+    corners = scalar_site * I2.unsqueeze(0) + b_all.view(L, 1, 1) * sz.unsqueeze(0)  # (L, 2, 2)
+    W_all = W_base.unsqueeze(0).expand(L, -1, -1, -1, -1)
+    top_row = torch.cat([W_all[:, 0:1, :, :, :4], corners.view(L, 1, 2, 2, 1)], dim=-1)
+    return torch.cat([top_row, W_all[:, 1:]], dim=1)
 
 
 def compute_mps_eigenvalue_residual(
@@ -717,8 +783,8 @@ def compute_mps_eigenvalue_residual(
     """Exact `O(L * D_W^2 * chi^3)` MPS residual `||(H(q) - E)|psi>||^2 / ||psi||^2` for ANY `L`.
 
     Uses the exact bond-dimension-5 MPO for `H_XXZ(q) - E * I`, avoiding both `O(2^L)` memory
-    and `O(L^2)` bond-pair blowup. Fully differentiable in both `cores` and `q` (safe for
-    non-Hermitian unit-circle and complex `q` at `L = 128+`).
+    and `O(L^2)` bond-pair blowup. Reuses a single parallel environment scan for Rayleigh
+    quotient `E`, longitudinal field expectation, and `||psi||^2` normalization.
     """
     C = _stack_cores(cores)
     L, chi, _, _ = C.shape
@@ -728,58 +794,61 @@ def compute_mps_eigenvalue_residual(
     C = C.to(dtype=dtype)
     real_dtype = C.real.dtype if torch.is_complex(C) else dtype
 
+    # Single normalized self-environment scan reused for E, <sigma^z>, and ||psi||^2
+    L_env, log_L, R_env, log_R, norm_raw, log_N = _mps_self_envs(C, env_mode=env_mode)
+    eps = 1e-12
+    norm_safe = norm_raw + torch.where(
+        norm_raw.abs() < eps, torch.full_like(norm_raw, eps), torch.zeros_like(norm_raw)
+    )
+
     if energy is None:
         h_bond = build_pauli_xxz_bond(q_t, J=J, device=device, dtype=dtype)
-        # Preserve complex Rayleigh quotient <psi|H(q)|psi>/<psi|psi> for non-Hermitian q
-        E_est, _ = compute_biorthogonal_expectation(C, C, h_bond, env_mode=env_mode)
+        hb = h_bond.reshape(2, 2, 2, 2)
+        L_bonds = L_env[: L - 1]
+        log_L_bonds = log_L[: L - 1]
+        R_bonds = R_env[2 : L + 1]
+        log_R_bonds = log_R[2 : L + 1]
+        theta = torch.einsum("badc,bces->bades", C[:-1], C[1:])
+        h_theta = torch.einsum("ijde,blder->blijr", hb, theta)
+        sc_b = torch.exp((log_L_bonds + log_R_bonds - log_N).clamp(min=-60.0, max=60.0))
+        e_raw = torch.einsum("bac,baijr,bcijs,brs->b", L_bonds, h_theta, theta.conj(), R_bonds)
+        E_est = ((e_raw * sc_b) / norm_safe).sum()
+
         if isinstance(h_z, torch.Tensor) or h_z != 0.0:
-            # Compute <psi|sum_i sigma_i^z|psi> via exact site env
-            L_env, log_L, R_env, log_R, norm_sq, log_Z = _sequential_envs(C)
-            sz = torch.tensor([[1.0, 0.0], [0.0, -1.0]], device=device, dtype=dtype)
-            sc = torch.exp((log_L[:-1] + log_R[1:] - log_Z).clamp(min=-60.0, max=60.0))
+            _, _, _, sz, _ = _pauli_xxz_mats_cached(device.type, device.index, dtype)
+            sc_s = torch.exp((log_L[:-1] + log_R[1:] - log_N).clamp(min=-60.0, max=60.0))
             sz_vals = torch.einsum("sab,sadc,pd,sbpf,scf->s", L_env[:-1], C, sz, C.conj(), R_env[1:])
-            E_est = E_est + h_z * ((sz_vals * sc) / norm_sq).sum()
+            E_est = E_est + h_z * ((sz_vals * sc_s) / norm_safe).sum()
         E = E_est.to(dtype=dtype)
     else:
-        E = (energy if isinstance(energy, torch.Tensor) else torch.tensor(energy, device=device)).to(device=device, dtype=dtype)
+        E = (energy if isinstance(energy, torch.Tensor) else torch.tensor(energy, device=device)).to(
+            device=device, dtype=dtype
+        )
 
     W = build_xxz_mpo_tensors(q_t, L, energy=E, J=J, h_z=h_z, device=device, dtype=dtype)  # (L, 5, 2, 2, 5)
     Dw = 5
 
-    # Clean, verified MPO norm-squared contraction (zero subscript ambiguity)
+    # Exact MPO norm-squared contraction via BLAS matmul (avoids per-site einsum parsing)
     # State env: G[a, v, b, w] where a=ket_chi, v=ket_Dw, b=bra_chi, w=bra_Dw
+    W_m = W.permute(0, 1, 3, 2, 4).reshape(L, Dw * 2, 2 * Dw).contiguous()   # (v*d, p*V)
+    Wc_m = W.conj().reshape(L, Dw * 2, 2 * Dw).contiguous()                  # (w*p, e*W)
+    C_m = C.reshape(L, chi, 2 * chi).contiguous()                            # (a, d*A)
+    Cc_m = C.conj().reshape(L, chi * 2, chi).contiguous()                    # (b*e, B)
+
     G = torch.zeros((chi, Dw, chi, Dw), device=device, dtype=dtype)
     G[0, 0, 0, 0] = 1.0
     log_G = torch.zeros((), device=device, dtype=real_dtype)
     for s in range(L):
-        Ws = W[s]  # (Dw_in, s_out, s_in, Dw_out)
-        Cs = C[s]  # (chi_in, s_in, chi_out)
-        # 1. Absorb ket MPS Cs: (a, v, b, w) x (a, d, A) -> (v, b, w, d, A)
-        t = torch.einsum("avbw,adA->vbwdA", G, Cs)
-        # 2. Absorb ket MPO Ws: (v, b, w, d, A) x (v, p, d, V) -> (b, w, A, p, V)
-        t = torch.einsum("vbwdA,vpdV->bwApV", t, Ws)
-        # 3. Absorb bra MPO Ws^*: (b, w, A, p, V) x (w, p, e, W) -> (b, A, V, e, W)
-        t = torch.einsum("bwApV,wpeW->bAVeW", t, Ws.conj())
-        # 4. Absorb bra MPS Cs^*: (b, A, V, e, W) x (b, e, B) -> (A, V, B, W)
-        G = torch.einsum("bAVeW,beB->AVBW", t, Cs.conj())
+        t1 = torch.matmul(G.permute(1, 2, 3, 0).reshape(Dw * chi * Dw, chi), C_m[s]).view(Dw, chi, Dw, 2, chi)
+        t2 = torch.matmul(t1.permute(1, 2, 4, 0, 3).reshape(chi * Dw * chi, Dw * 2), W_m[s]).view(chi, Dw, chi, 2, Dw)
+        t3 = torch.matmul(t2.permute(2, 4, 0, 1, 3).reshape(chi * Dw * chi, Dw * 2), Wc_m[s]).view(chi, Dw, chi, 2, Dw)
+        G = torch.matmul(t3.permute(0, 1, 4, 2, 3).reshape(chi * Dw * Dw, chi * 2), Cc_m[s]).view(chi, Dw, Dw, chi).permute(0, 1, 3, 2)
         sc = G.abs().amax().clamp(min=1e-12)
         G = G / sc
         log_G = log_G + torch.log(sc)
 
     res_num = G[0, Dw - 1, 0, Dw - 1].real
-
-    # Compute log-normalized ||psi||^2
-    N = torch.zeros((chi, chi), device=device, dtype=dtype)
-    N[0, 0] = 1.0
-    log_N = torch.zeros((), device=device, dtype=real_dtype)
-    for s in range(L):
-        Cs = C[s]
-        N = torch.einsum("ab,adA,bdB->AB", N, Cs, Cs.conj())
-        sc = N.abs().amax().clamp(min=1e-12)
-        N = N / sc
-        log_N = log_N + torch.log(sc)
-
-    norm_sq = N[0, 0].real.clamp(min=1e-24)
+    norm_sq = norm_raw.real.clamp(min=1e-24)
     scale = torch.exp((log_G - log_N).clamp(min=-80.0, max=80.0))
     residual = ((res_num / norm_sq) * scale).clamp(min=0.0)
     return residual, E
@@ -909,34 +978,39 @@ def _analytic_cup_svd(cup: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor, to
     return U, S, Vh
 
 
-def _sz_block_svd_batched(
-    mat: torch.Tensor,
+_SZ_SECTOR_CACHE: "OrderedDict[tuple, tuple]" = OrderedDict()
+_SZ_SECTOR_CACHE_MAX = 64
+
+
+def _get_sz_sector_plan(
     q_left: torch.Tensor,
     v_left: torch.Tensor,
     q_right: torch.Tensor,
     v_right: torch.Tensor,
+    P: int,
     chi: int,
-) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
-    """Batched S^z charge-sector block-diagonal SafeSVD for `(P, 2*chi, 2*chi)` bond matrices.
-
-    Conserves integer Cartan charge `2*m_z` (`|0> -> +1, |1> -> -1`) exactly across every
-    bond truncation, eliminates cross-sector singular-value degeneracies in backward, and
-    reduces SVD cost from `O((2*chi)^3)` to `sum_q O((2*chi_q)^3)`.
-    `q_left/right` and `v_left/right` are kept on CPU so sector discovery causes zero GPU syncs.
-    """
-    P = mat.shape[0]
-    device = mat.device
-    dtype = mat.dtype
-    real_dtype = mat.real.dtype if torch.is_complex(mat) else dtype
+    device: torch.device,
+):
+    key = (
+        P,
+        chi,
+        device.type,
+        device.index,
+        q_left.numpy().tobytes(),
+        v_left.numpy().tobytes(),
+        q_right.numpy().tobytes(),
+        v_right.numpy().tobytes(),
+    )
+    cached = _SZ_SECTOR_CACHE.get(key)
+    if cached is not None:
+        _SZ_SECTOR_CACHE.move_to_end(key)
+        return cached
 
     q_l_list = q_left.tolist()
     v_l_list = v_left.tolist()
     q_r_list = q_right.tolist()
     v_r_list = v_right.tolist()
 
-    # Build row/col index lists per (bond, charge sector) on CPU
-    # mat row index: r = alpha * 2 + s1 -> charge = q_left[p, alpha] + (1 - 2*s1)
-    # mat col index: c = s2 * chi + beta -> charge = q_right[p, beta] - (1 - 2*s2)
     row_by_p: List[dict[int, List[int]]] = []
     col_by_p: List[dict[int, List[int]]] = []
     active_charges: set[int] = set()
@@ -961,6 +1035,87 @@ def _sz_block_svd_batched(
 
     charges = sorted(active_charges)
     if not charges:
+        plan = (None, None, None, None, None)
+    else:
+        p_idx = torch.arange(P, device=device)[:, None, None]
+        sector_specs = []
+        valid_all_parts: List[torch.Tensor] = []
+        q_all_parts: List[torch.Tensor] = []
+        offset = 0
+        for q_val in charges:
+            rows_list = [row_by_p[p].get(q_val, []) for p in range(P)]
+            cols_list = [col_by_p[p].get(q_val, []) for p in range(P)]
+            r_max = max(len(r) for r in rows_list)
+            c_max = max(len(c) for c in cols_list)
+            k_q = min(r_max, c_max)
+            if k_q == 0:
+                continue
+
+            row_idx = torch.zeros((P, r_max), dtype=torch.long)
+            col_idx = torch.zeros((P, c_max), dtype=torch.long)
+            row_mask = torch.zeros((P, r_max), dtype=torch.bool)
+            col_mask = torch.zeros((P, c_max), dtype=torch.bool)
+            k_valid = torch.zeros((P, k_q), dtype=torch.bool)
+
+            for p in range(P):
+                rp = rows_list[p]
+                cp = cols_list[p]
+                nr, nc = len(rp), len(cp)
+                if nr > 0 and nc > 0:
+                    row_idx[p, :nr] = torch.tensor(rp, dtype=torch.long)
+                    col_idx[p, :nc] = torch.tensor(cp, dtype=torch.long)
+                    row_mask[p, :nr] = True
+                    col_mask[p, :nc] = True
+                    k_valid[p, : min(nr, nc)] = True
+
+            r_d = row_idx.to(device)
+            c_d = col_idx.to(device)
+            rm_d = row_mask.to(device)
+            cm_d = col_mask.to(device)
+            valid_all_parts.append(k_valid)
+            q_all_parts.append(torch.full((P, k_q), q_val, dtype=torch.long))
+            sector_specs.append((offset, k_q, r_max, c_max, r_d, c_d, rm_d, cm_d, rm_d[:, :, None] & cm_d[:, None, :]))
+            offset += k_q
+
+        if not sector_specs:
+            plan = (None, None, None, None, None)
+        else:
+            valid_all_cpu = torch.cat(valid_all_parts, dim=1)
+            q_all_cpu = torch.cat(q_all_parts, dim=1)
+            valid_all_d = valid_all_cpu.to(device)
+            plan = (p_idx, sector_specs, valid_all_cpu, valid_all_d, q_all_cpu)
+
+    _SZ_SECTOR_CACHE[key] = plan
+    if len(_SZ_SECTOR_CACHE) > _SZ_SECTOR_CACHE_MAX:
+        _SZ_SECTOR_CACHE.popitem(last=False)
+    return plan
+
+
+def _sz_block_svd_batched(
+    mat: torch.Tensor,
+    q_left: torch.Tensor,
+    v_left: torch.Tensor,
+    q_right: torch.Tensor,
+    v_right: torch.Tensor,
+    chi: int,
+) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Batched S^z charge-sector block-diagonal SafeSVD for `(P, 2*chi, 2*chi)` bond matrices.
+
+    Conserves integer Cartan charge `2*m_z` (`|0> -> +1, |1> -> -1`) exactly across every
+    bond truncation, eliminates cross-sector singular-value degeneracies in backward, and
+    reduces SVD cost from `O((2*chi)^3)` to `sum_q O((2*chi_q)^3)`.
+    `q_left/right` and `v_left/right` are kept on CPU so sector discovery causes zero GPU syncs;
+    resolved sector index tensors are LRU-cached across steps.
+    """
+    P = mat.shape[0]
+    device = mat.device
+    dtype = mat.dtype
+    real_dtype = mat.real.dtype if torch.is_complex(mat) else dtype
+
+    p_idx, sector_specs, valid_all_cpu, valid_all_d, q_all_cpu = _get_sz_sector_plan(
+        q_left, v_left, q_right, v_right, P, chi, device
+    )
+    if sector_specs is None:
         U_z = torch.zeros((P, 2 * chi, chi), device=device, dtype=dtype)
         S_z = torch.zeros((P, chi), device=device, dtype=real_dtype)
         Vh_z = torch.zeros((P, chi, 2 * chi), device=device, dtype=dtype)
@@ -968,62 +1123,18 @@ def _sz_block_svd_batched(
         v_z = torch.zeros((P, chi), dtype=torch.bool)
         return U_z, S_z, Vh_z, q_z, v_z
 
-    p_idx = torch.arange(P, device=device)[:, None, None]
     sector_data = []
     s_all_parts: List[torch.Tensor] = []
-    valid_all_parts: List[torch.Tensor] = []
-    q_all_parts: List[torch.Tensor] = []
-    offset = 0
-
-    for q_val in charges:
-        rows_list = [row_by_p[p].get(q_val, []) for p in range(P)]
-        cols_list = [col_by_p[p].get(q_val, []) for p in range(P)]
-        r_max = max(len(r) for r in rows_list)
-        c_max = max(len(c) for c in cols_list)
-        k_q = min(r_max, c_max)
-        if k_q == 0:
-            continue
-
-        row_idx = torch.zeros((P, r_max), dtype=torch.long)
-        col_idx = torch.zeros((P, c_max), dtype=torch.long)
-        row_mask = torch.zeros((P, r_max), dtype=torch.bool)
-        col_mask = torch.zeros((P, c_max), dtype=torch.bool)
-        k_valid = torch.zeros((P, k_q), dtype=torch.bool)
-
-        for p in range(P):
-            rp = rows_list[p]
-            cp = cols_list[p]
-            nr, nc = len(rp), len(cp)
-            if nr > 0 and nc > 0:
-                row_idx[p, :nr] = torch.tensor(rp, dtype=torch.long)
-                col_idx[p, :nc] = torch.tensor(cp, dtype=torch.long)
-                row_mask[p, :nr] = True
-                col_mask[p, :nc] = True
-                k_valid[p, : min(nr, nc)] = True
-
-        r_d = row_idx.to(device)
-        c_d = col_idx.to(device)
-        rm_d = row_mask.to(device)
-        cm_d = col_mask.to(device)
-
-        M_q = mat[p_idx, r_d[:, :, None], c_d[:, None, :]]
-        M_q = M_q * (rm_d[:, :, None] & cm_d[:, None, :]).to(dtype)
-
+    for off, k_q, r_max, c_max, r_d, c_d, rm_d, cm_d, mask_rc in sector_specs:
+        M_q = mat[p_idx, r_d[:, :, None], c_d[:, None, :]] * mask_rc.to(dtype)
         U_q, S_q, Vh_q = safe_svd(M_q)  # (P, r_max, k_q), (P, k_q), (P, k_q, c_max)
-
         s_all_parts.append(S_q)
-        valid_all_parts.append(k_valid)
-        q_all_parts.append(torch.full((P, k_q), q_val, dtype=torch.long))
-        sector_data.append((offset, k_q, r_max, c_max, U_q, Vh_q, r_d, c_d, rm_d, cm_d))
-        offset += k_q
+        sector_data.append((off, k_q, r_max, c_max, U_q, Vh_q, r_d, c_d, rm_d, cm_d))
 
     S_all = torch.cat(s_all_parts, dim=1)  # (P, K_tot)
-    valid_all_cpu = torch.cat(valid_all_parts, dim=1)  # (P, K_tot)
-    q_all_cpu = torch.cat(q_all_parts, dim=1)  # (P, K_tot)
     K_tot = S_all.shape[1]
     K_sel = min(chi, K_tot)
 
-    valid_all_d = valid_all_cpu.to(device)
     score = torch.where(valid_all_d, S_all.detach(), torch.full_like(S_all.detach(), -1.0))
     top_idx_d = torch.topk(score, k=K_sel, dim=1, largest=True, sorted=True).indices  # (P, K_sel)
     top_idx_cpu = top_idx_d.cpu()

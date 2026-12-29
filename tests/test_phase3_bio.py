@@ -12,6 +12,7 @@ from planar_eq.domains.bio import (
     extract_se3_bundle_features,
     extract_se3_protofilament_features,
     parse_pdb_ca_chains,
+    steric_energy_batch_ang,
 )
 from planar_eq.topology import encode_bundle_pool_braids, fibonacci_sphere
 
@@ -103,3 +104,26 @@ def test_extract_se3_bundle_features_so3_invariant_and_chiral(tmp_path):
     assert torch.allclose(f_lh[[0, 1, 2, 3, 5, 6, 7, 8]], f_refl[[0, 1, 2, 3, 5, 6, 7, 8]], atol=1e-11)
     assert torch.allclose(f_lh[4], -f_refl[4], atol=1e-11)
     assert f_lh[4].abs().item() > 1e-5
+
+
+def test_steric_energy_batch_ang_parity_and_autograd():
+    import sys
+    benchmarks_dir = str(Path(__file__).resolve().parents[1] / "benchmarks")
+    if benchmarks_dir not in sys.path:
+        sys.path.insert(0, benchmarks_dir)
+    from exp_1q71_smc_ablation import _steric_energy_batch_ang
+
+    torch.manual_seed(17)
+    pts = torch.randn(10, 21, 3, dtype=torch.float64) * 3.2
+    pts[0, 1] = pts[0, 0]   # degenerate ring edge
+    pts[1, 10] = pts[1, 9]  # degenerate tail edge
+    es_ref, en_ref, er_ref = _steric_energy_batch_ang(pts)
+    es_new, en_new, er_new = steric_energy_batch_ang(pts)
+    assert torch.allclose(es_new.float(), es_ref, atol=1e-6, rtol=1e-6)
+    assert torch.allclose(en_new.float(), en_ref, atol=1e-6, rtol=1e-6)
+    assert torch.allclose(er_new.float(), er_ref, atol=1e-6, rtol=1e-6)
+
+    pts_g = (torch.randn(4, 21, 3) * 3.0).requires_grad_(True)
+    es_g, en_g, er_g = steric_energy_batch_ang(pts_g)
+    (es_g + en_g + er_g).sum().backward()
+    assert pts_g.grad is not None and torch.isfinite(pts_g.grad).all()

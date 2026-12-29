@@ -19,15 +19,44 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
-from typing import Callable, List, Optional, Tuple
+from functools import lru_cache
+from typing import Callable, Dict, List, Optional, Tuple
 
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from planar_eq.topology.kauffman import KauffmanBraidReadout, encode_curve_pool_braids
+from planar_eq.topology.kauffman import (
+    KauffmanBraidReadout,
+    encode_curve_pool_braids,
+    precompute_right_handed_frames,
+)
 
 ReadoutFn = Callable[[torch.Tensor], torch.Tensor]
+
+
+@lru_cache(maxsize=32)
+def _sinusoidal_freqs_cached(
+    half: int,
+    device_type: str,
+    device_index: Optional[int],
+    dtype: torch.dtype,
+) -> torch.Tensor:
+    dev = torch.device(device_type, device_index) if device_index is not None else torch.device(device_type)
+    return torch.exp(
+        -math.log(10000.0) * torch.arange(half, device=dev, dtype=dtype) / max(1, half - 1)
+    ) * (2.0 * math.pi)
+
+
+@lru_cache(maxsize=32)
+def _arc_grid_cached(
+    n: int,
+    device_type: str,
+    device_index: Optional[int],
+    dtype: torch.dtype,
+) -> torch.Tensor:
+    dev = torch.device(device_type, device_index) if device_index is not None else torch.device(device_type)
+    return torch.linspace(0.0, 1.0, n, device=dev, dtype=dtype).view(1, n, 1)
 
 
 def _sinusoidal_time_embedding(t: torch.Tensor, dim: int) -> torch.Tensor:
@@ -35,10 +64,8 @@ def _sinusoidal_time_embedding(t: torch.Tensor, dim: int) -> torch.Tensor:
     if t.ndim != 1:
         raise ValueError(f"Expected 1-D time tensor (B,), got shape {tuple(t.shape)}.")
     half = dim // 2
-    freqs = torch.exp(
-        -math.log(10000.0) * torch.arange(half, device=t.device, dtype=t.dtype) / max(1, half - 1)
-    )
-    args = t[:, None] * freqs[None, :] * (2.0 * math.pi)
+    freqs = _sinusoidal_freqs_cached(half, t.device.type, t.device.index, t.dtype)
+    args = t[:, None] * freqs[None, :]
     emb = torch.cat([torch.sin(args), torch.cos(args)], dim=-1)
     if dim % 2 == 1:
         emb = F.pad(emb, (0, 1))
@@ -178,7 +205,7 @@ class TopoConditionedFlowNet(nn.Module):
             raise ValueError(f"Expected x_t of shape (B, N, 3), got {tuple(x_t.shape)}.")
         B, N, _ = x_t.shape
         x_centered = x_t - x_t.mean(dim=1, keepdim=True)
-        arc = torch.linspace(0.0, 1.0, N, device=x_t.device, dtype=x_t.dtype).view(1, N, 1).expand(B, N, 1)
+        arc = _arc_grid_cached(N, x_t.device.type, x_t.device.index, x_t.dtype).expand(B, N, 1)
         h = self.in_proj(torch.cat([x_centered, arc], dim=-1))
         cond = self.cond(t, c_topo=c_topo, force_drop_mask=force_drop_mask)
         for blk in self.blocks:
@@ -217,15 +244,28 @@ def _cfg_velocity(
     t: torch.Tensor,
     c_target: Optional[torch.Tensor],
     cfg_scale: float,
+    *,
+    c_batch_2b: Optional[torch.Tensor] = None,
+    drop_mask_2b: Optional[torch.Tensor] = None,
+    no_drop_mask: Optional[torch.Tensor] = None,
 ) -> torch.Tensor:
+    """Compute CFG velocity using a single fused `2*B` batch pass when `cfg_scale` mixes branches."""
     if c_target is None or cfg_scale == 0.0:
         return model(x_t, t, c_topo=None)
-    # Explicitly disable stochastic CFG dropout during sampling even if model.train() is set
-    no_drop = torch.zeros(x_t.shape[0], device=x_t.device, dtype=torch.bool)
+    B = x_t.shape[0]
     if cfg_scale == 1.0:
+        no_drop = no_drop_mask if no_drop_mask is not None else torch.zeros(B, device=x_t.device, dtype=torch.bool)
         return model(x_t, t, c_topo=c_target, force_drop_mask=no_drop)
-    v_uncond = model(x_t, t, c_topo=None)
-    v_cond = model(x_t, t, c_topo=c_target, force_drop_mask=no_drop)
+
+    x_2b = torch.cat([x_t, x_t], dim=0)
+    t_2b = torch.cat([t, t], dim=0)
+    if c_batch_2b is None:
+        c_batch_2b = torch.cat([c_target, c_target], dim=0)
+    if drop_mask_2b is None:
+        drop_mask_2b = torch.empty(2 * B, device=x_t.device, dtype=torch.bool)
+        drop_mask_2b[:B] = True
+        drop_mask_2b[B:] = False
+    v_uncond, v_cond = model(x_2b, t_2b, c_topo=c_batch_2b, force_drop_mask=drop_mask_2b).chunk(2, dim=0)
     return v_uncond + cfg_scale * (v_cond - v_uncond)
 
 
@@ -240,7 +280,7 @@ def sample_cfg(
     device: Optional[torch.device] = None,
     dtype: torch.dtype = torch.float32,
 ) -> torch.Tensor:
-    """Standard Euler ODE sampler with Topological Classifier-Free Guidance."""
+    """Standard Euler ODE sampler with fused Topological Classifier-Free Guidance."""
     if num_steps < 1:
         raise ValueError(f"num_steps must be >= 1, got {num_steps}.")
     B, N, D = shape
@@ -251,11 +291,32 @@ def sample_cfg(
     x = torch.randn(B, N, 3, device=dev, dtype=dtype)
     x = x - x.mean(dim=1, keepdim=True)
     dt = 1.0 / num_steps
+    t_sched = torch.linspace(0.0, 1.0 - dt, num_steps, device=dev, dtype=dtype)
+
+    c_batch_2b = None
+    drop_mask_2b = None
+    no_drop_mask = None
+    if c_target is not None and cfg_scale != 0.0:
+        if cfg_scale == 1.0:
+            no_drop_mask = torch.zeros(B, device=dev, dtype=torch.bool)
+        else:
+            c_batch_2b = torch.cat([c_target, c_target], dim=0)
+            drop_mask_2b = torch.empty(2 * B, device=dev, dtype=torch.bool)
+            drop_mask_2b[:B] = True
+            drop_mask_2b[B:] = False
 
     for step in range(num_steps):
-        t_val = step * dt
-        t = torch.full((B,), t_val, device=dev, dtype=dtype)
-        v = _cfg_velocity(model, x, t, c_target, cfg_scale)
+        t = t_sched[step].expand(B)
+        v = _cfg_velocity(
+            model,
+            x,
+            t,
+            c_target,
+            cfg_scale,
+            c_batch_2b=c_batch_2b,
+            drop_mask_2b=drop_mask_2b,
+            no_drop_mask=no_drop_mask,
+        )
         x = x + dt * v
     return x
 
@@ -268,8 +329,19 @@ def _systematic_resample(log_weights: torch.Tensor) -> torch.Tensor:
     cdf[-1] = 1.0
     u0 = torch.rand((), device=log_weights.device, dtype=log_weights.dtype) / K
     u = u0 + torch.arange(K, device=log_weights.device, dtype=log_weights.dtype) / K
-    idx = torch.searchsorted(cdf, u).clamp(0, K - 1)
-    return idx
+    return torch.searchsorted(cdf, u).clamp(0, K - 1)
+
+
+def _systematic_resample_batched(log_weights: torch.Tensor) -> torch.Tensor:
+    """Vectorized low-variance systematic resampling from log-weights `(S, K)`."""
+    S, K = log_weights.shape
+    probs = torch.softmax(log_weights, dim=-1)
+    cdf = torch.cumsum(probs, dim=-1)
+    cdf[:, -1] = 1.0
+    u0 = torch.rand((S, 1), device=log_weights.device, dtype=log_weights.dtype) / K
+    grid = torch.arange(K, device=log_weights.device, dtype=log_weights.dtype).unsqueeze(0) / K
+    u = u0 + grid
+    return torch.searchsorted(cdf, u).clamp(0, K - 1)
 
 
 def make_kauffman_curve_readout(
@@ -279,7 +351,29 @@ def make_kauffman_curve_readout(
     closed: bool = True,
     max_strands: int = 2,
 ) -> ReadoutFn:
-    """Wrap `KauffmanBraidReadout.forward_features` as a `(B, N, 3) -> (B, F)` `ReadoutFn`."""
+    """Wrap `KauffmanBraidReadout` as a `(B, N, 3) -> (B, F)` `ReadoutFn`.
+
+    Uses the vectorized 2-strand writhe LUT (`forward_curves_2strand`) with lazily
+    cached orthonormal frames when `max_strands == 2` and `readout.num_strands == 2`.
+    """
+    if max_strands == 2 and readout.num_strands == 2:
+        dirs_cpu64 = dirs.detach().to(device="cpu", dtype=torch.float64)
+        frames_cpu64 = precompute_right_handed_frames(dirs_cpu64)
+        frames_cache: Dict[torch.device, Tuple[torch.Tensor, torch.Tensor, torch.Tensor]] = {
+            torch.device("cpu"): frames_cpu64
+        }
+
+        @torch.no_grad()
+        def _fn_fast(coords: torch.Tensor) -> torch.Tensor:
+            dev = readout.log_r.device
+            fr = frames_cache.get(dev)
+            if fr is None:
+                fr = tuple(f.to(device=dev) for f in frames_cpu64)
+                frames_cache[dev] = fr
+            c64 = coords.detach().to(device=dev, dtype=torch.float64)
+            return readout.forward_curves_2strand(c64, dirs_cpu64, closed=closed, frames=fr)
+
+        return _fn_fast
 
     @torch.no_grad()
     def _fn(coords: torch.Tensor) -> torch.Tensor:
@@ -302,6 +396,15 @@ class SMCSteeringResult:
     num_resamples: int               # Total resampling events triggered
 
 
+@dataclass
+class BatchedSMCSteeringResult:
+    best_samples: torch.Tensor       # (S, N, 3) lowest-energy particle per seed
+    all_particles: torch.Tensor      # (S, K, N, 3) final particle ensembles
+    final_scores: torch.Tensor       # (S, K) final topological MSE to c_target
+    ess_history: torch.Tensor        # (T_steer, S) ESS per seed at each steering step
+    num_resamples: torch.Tensor      # (S,) total resampling events triggered per seed
+
+
 @torch.no_grad()
 def sample_smc_steered(
     model: nn.Module,
@@ -313,6 +416,7 @@ def sample_smc_steered(
     num_steps: int = 50,
     cfg_scale: float = 1.5,
     beta: float = 10.0,
+    anneal_beta: bool = False,
     steer_t_range: Tuple[float, float] = (0.4, 0.95),
     steer_every: int = 2,
     sde_noise: float = 0.08,
@@ -331,6 +435,8 @@ def sample_smc_steered(
     If `exact_sde_drift=True`, adds the exact Gaussian rectified-flow score drift
     `0.5 * sigma_t^2 * (t * v - x) / max(1 - t, 1e-2)` so the marginal `p_t(x_t)`
     remains invariant while injecting exploration noise for particle diversity.
+    If `anneal_beta=True`, ramps inverse temperature linearly from `0` to `beta`
+    across `steer_t_range`.
     """
     if num_particles < 2:
         raise ValueError(f"num_particles must be >= 2 for SMC steering, got {num_particles}.")
@@ -346,12 +452,26 @@ def sample_smc_steered(
     c_tgt = c_target.to(device=dev, dtype=dtype)
     c_batch = c_tgt.unsqueeze(0).expand(K, -1)
 
+    c_batch_2b = None
+    drop_mask_2b = None
+    no_drop_mask = None
+    if cfg_scale == 1.0:
+        no_drop_mask = torch.zeros(K, device=dev, dtype=torch.bool)
+    elif cfg_scale != 0.0:
+        c_batch_2b = c_tgt.unsqueeze(0).expand(2 * K, -1)
+        drop_mask_2b = torch.empty(2 * K, device=dev, dtype=torch.bool)
+        drop_mask_2b[:K] = True
+        drop_mask_2b[K:] = False
+
     x = torch.randn(K, num_points, 3, device=dev, dtype=dtype)
     x = x - x.mean(dim=1, keepdim=True)
 
     dt = 1.0 / num_steps
     sqrt_dt = math.sqrt(dt)
+    t_sched = torch.linspace(0.0, 1.0 - dt, num_steps, device=dev, dtype=dtype)
     t_start, t_end = steer_t_range
+    t_span = max(t_end - t_start, 1e-6)
+    steer_step = max(1, steer_every)
 
     log_w = torch.zeros(K, device=dev, dtype=dtype)
     prev_log_pot = torch.zeros(K, device=dev, dtype=dtype)
@@ -360,10 +480,19 @@ def sample_smc_steered(
 
     for step in range(num_steps):
         t_val = step * dt
-        t = torch.full((K,), t_val, device=dev, dtype=dtype)
-        v = _cfg_velocity(model, x, t, c_batch, cfg_scale)
+        t = t_sched[step].expand(K)
+        v = _cfg_velocity(
+            model,
+            x,
+            t,
+            c_batch,
+            cfg_scale,
+            c_batch_2b=c_batch_2b,
+            drop_mask_2b=drop_mask_2b,
+            no_drop_mask=no_drop_mask,
+        )
 
-        in_window = (t_start <= t_val <= t_end) and (step % max(1, steer_every) == 0)
+        in_window = (t_start <= t_val <= t_end) and (step % steer_step == 0)
         if in_window:
             x_1_hat = x + (1.0 - t_val) * v
             topo_feats = readout_fn(x_1_hat).to(device=dev, dtype=dtype)
@@ -373,7 +502,8 @@ def sample_smc_steered(
                     f"expected ({K}, {c_tgt.shape[0]})."
                 )
             mse = (topo_feats - c_batch).pow(2).mean(dim=-1)
-            log_pot = -beta * mse
+            beta_t = beta * min(1.0, max(0.0, (t_val - t_start) / t_span)) if anneal_beta else beta
+            log_pot = -beta_t * mse
             log_w = log_w + (log_pot - prev_log_pot)
             prev_log_pot = log_pot
 
@@ -410,5 +540,158 @@ def sample_smc_steered(
         all_particles=x,
         final_scores=final_scores,
         ess_history=ess_history,
+        num_resamples=num_resamples,
+    )
+
+
+@torch.no_grad()
+def sample_smc_steered_batched(
+    model: nn.Module,
+    readout_fn: ReadoutFn,
+    c_target: torch.Tensor,
+    num_points: int,
+    *,
+    num_samples: int = 16,
+    num_particles: int = 8,
+    num_steps: int = 50,
+    cfg_scale: float = 1.5,
+    beta: float = 10.0,
+    anneal_beta: bool = False,
+    steer_t_range: Tuple[float, float] = (0.4, 0.95),
+    steer_every: int = 2,
+    sde_noise: float = 0.08,
+    exact_sde_drift: bool = False,
+    ess_frac: float = 0.5,
+    device: Optional[torch.device] = None,
+    dtype: torch.dtype = torch.float32,
+) -> BatchedSMCSteeringResult:
+    """Batched Feynman-Kac / SMC steering over `(S, K, N, 3)` ensembles in one fused loop.
+
+    Runs `num_samples` (`S`) independent `num_particles` (`K`) SMC samplers in parallel
+    with fused `2*S*K` CFG velocity passes and sync-free vectorized systematic resampling.
+    Accepts either a shared 1-D target `(topo_dim,)` or per-sample targets `(S, topo_dim)`.
+    """
+    if num_samples < 1:
+        raise ValueError(f"num_samples must be >= 1, got {num_samples}.")
+    if num_particles < 2:
+        raise ValueError(f"num_particles must be >= 2, got {num_particles}.")
+    if num_steps < 2:
+        raise ValueError(f"num_steps must be >= 2, got {num_steps}.")
+
+    dev = device or c_target.device
+    S, K = num_samples, num_particles
+    SK = S * K
+
+    if c_target.ndim == 1:
+        c_s = c_target.to(device=dev, dtype=dtype).unsqueeze(0).expand(S, -1)
+    elif c_target.ndim == 2 and c_target.shape[0] == 1:
+        c_s = c_target.to(device=dev, dtype=dtype).expand(S, -1)
+    elif c_target.ndim == 2 and c_target.shape[0] == S:
+        c_s = c_target.to(device=dev, dtype=dtype)
+    else:
+        raise ValueError(
+            f"c_target must have shape (topo_dim,) or ({S}, topo_dim), got {tuple(c_target.shape)}."
+        )
+    topo_dim = c_s.shape[-1]
+    c_flat = c_s.unsqueeze(1).expand(S, K, topo_dim).reshape(SK, topo_dim)
+
+    c_batch_2b = None
+    drop_mask_2b = None
+    no_drop_mask = None
+    if cfg_scale == 1.0:
+        no_drop_mask = torch.zeros(SK, device=dev, dtype=torch.bool)
+    elif cfg_scale != 0.0:
+        c_batch_2b = torch.cat([c_flat, c_flat], dim=0)
+        drop_mask_2b = torch.empty(2 * SK, device=dev, dtype=torch.bool)
+        drop_mask_2b[:SK] = True
+        drop_mask_2b[SK:] = False
+
+    x = torch.randn(SK, num_points, 3, device=dev, dtype=dtype)
+    x = x - x.mean(dim=1, keepdim=True)
+
+    dt = 1.0 / num_steps
+    sqrt_dt = math.sqrt(dt)
+    t_sched = torch.linspace(0.0, 1.0 - dt, num_steps, device=dev, dtype=dtype)
+    t_start, t_end = steer_t_range
+    t_span = max(t_end - t_start, 1e-6)
+    steer_step = max(1, steer_every)
+
+    log_w = torch.zeros(S, K, device=dev, dtype=dtype)
+    prev_log_pot = torch.zeros(S, K, device=dev, dtype=dtype)
+    ess_rows: List[torch.Tensor] = []
+    num_resamples = torch.zeros(S, device=dev, dtype=torch.long)
+    row_offsets = torch.arange(S, device=dev, dtype=torch.long).unsqueeze(1) * K
+    identity_idx = torch.arange(K, device=dev, dtype=torch.long).unsqueeze(0).expand(S, K)
+
+    for step in range(num_steps):
+        t_val = step * dt
+        t = t_sched[step].expand(SK)
+        v = _cfg_velocity(
+            model,
+            x,
+            t,
+            c_flat,
+            cfg_scale,
+            c_batch_2b=c_batch_2b,
+            drop_mask_2b=drop_mask_2b,
+            no_drop_mask=no_drop_mask,
+        )
+
+        in_window = (t_start <= t_val <= t_end) and (step % steer_step == 0)
+        if in_window:
+            x_1_hat = x + (1.0 - t_val) * v
+            topo_feats = readout_fn(x_1_hat).to(device=dev, dtype=dtype)
+            if topo_feats.shape != (SK, topo_dim):
+                raise ValueError(
+                    f"readout_fn returned shape {tuple(topo_feats.shape)}, "
+                    f"expected ({SK}, {topo_dim})."
+                )
+            mse = (topo_feats - c_flat).pow(2).mean(dim=-1).view(S, K)
+            beta_t = beta * min(1.0, max(0.0, (t_val - t_start) / t_span)) if anneal_beta else beta
+            log_pot = -beta_t * mse
+            log_w = log_w + (log_pot - prev_log_pot)
+            prev_log_pot = log_pot
+
+            probs = torch.softmax(log_w, dim=-1)
+            ess = 1.0 / probs.pow(2).sum(dim=-1)  # (S,)
+            ess_rows.append(ess)
+
+            need_resamp = ess < (ess_frac * K)  # (S,)
+            local_idx = _systematic_resample_batched(log_w)
+            sel_local = torch.where(need_resamp.unsqueeze(1), local_idx, identity_idx)
+            flat_idx = (row_offsets + sel_local).reshape(SK)
+            x = x[flat_idx]
+            v = v[flat_idx]
+            prev_log_pot = torch.gather(prev_log_pot, 1, sel_local)
+            log_w = torch.where(need_resamp.unsqueeze(1), torch.zeros_like(log_w), log_w)
+            num_resamples = num_resamples + need_resamp.to(torch.long)
+
+        if sde_noise > 0.0 and step < num_steps - 1:
+            sigma_t = sde_noise * math.sqrt(max(0.0, 1.0 - t_val))
+            drift = v
+            if exact_sde_drift:
+                score = (t_val * v - x) / max(1.0 - t_val, 1e-2)
+                drift = v + 0.5 * (sigma_t * sigma_t) * score
+            noise = torch.randn_like(x)
+            noise = noise - noise.mean(dim=1, keepdim=True)
+            x = x + dt * drift + sigma_t * sqrt_dt * noise
+        else:
+            x = x + dt * v
+
+    final_feats = readout_fn(x).to(device=dev, dtype=dtype)
+    final_scores = (final_feats - c_flat).pow(2).mean(dim=-1).view(S, K)
+    all_particles = x.view(S, K, num_points, 3)
+    best_idx = torch.argmin(final_scores, dim=-1)
+    best_samples = all_particles[torch.arange(S, device=dev), best_idx]
+    ess_hist = (
+        torch.stack(ess_rows, dim=0)
+        if ess_rows
+        else torch.empty((0, S), device=dev, dtype=dtype)
+    )
+    return BatchedSMCSteeringResult(
+        best_samples=best_samples,
+        all_particles=all_particles,
+        final_scores=final_scores,
+        ess_history=ess_hist,
         num_resamples=num_resamples,
     )

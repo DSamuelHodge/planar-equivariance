@@ -33,6 +33,7 @@ class CartesianPolarizabilityNet(nn.Module):
         super().__init__()
         self.c = tensor_channels
         self.predict_beta = predict_beta
+        self.register_buffer("eye3", torch.eye(3), persistent=False)
         self.rbf = GaussianRadialBasis(num_rbf=num_rbf, r_max=r_max)
         self.species_emb = nn.Embedding(num_species, emb_dim)
         self.species_iso = nn.Embedding(num_species, 1)
@@ -121,7 +122,7 @@ class CartesianPolarizabilityNet(nn.Module):
             B, CC, 3, 3, 3, 3
         )
 
-        I3 = torch.eye(3, device=pos.device, dtype=pos.dtype).unsqueeze(0)
+        I3 = self.eye3.to(device=pos.device, dtype=pos.dtype).unsqueeze(0)
         alpha = (
             g_iso.sum(dim=1).unsqueeze(-1) * I3
             + self.alpha_2_to_2(T2_pool).squeeze(1)
