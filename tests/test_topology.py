@@ -7,10 +7,15 @@ import torch
 
 from planar_eq.topology import (
     KauffmanBraidReadout,
+    canonical_bundle_frame,
+    canonical_curve_frame,
+    canonical_mirror_paired_frames,
     encode_bundle_pool_braids,
     encode_curve_pool_braids,
+    equatorial_ring_local,
     fibonacci_sphere,
     kauffman_quantum_trace,
+    mirror_paired_sphere_local,
     project_bundle_to_braid,
     project_curve_to_braid,
     right_handed_frame,
@@ -180,3 +185,48 @@ def test_hardened_unknot_generator_matched_geometry():
     assert abs(lk - 2.0 * math.pi) < 1e-10
     assert abs(lu - 2.0 * math.pi) < 1e-10
     assert abs(kk - ku) < 0.01
+
+
+def test_canonical_frames_exact_so3_invariance_and_mirror_conjugation():
+    rng = torch.Generator().manual_seed(7)
+    u_m, _, vh_m = torch.linalg.svd(torch.randn(3, 3, generator=rng, dtype=torch.float64))
+    rot = u_m @ vh_m
+    if torch.linalg.det(rot) < 0:
+        u_m[:, -1] *= -1.0
+        rot = u_m @ vh_m
+    mir = torch.diag(torch.tensor([1.0, -1.0, 1.0], dtype=torch.float64))
+    dirs_half = fibonacci_sphere(6)
+    ro = KauffmanBraidReadout(out_dim=1, num_strands=3, q_mode="unit_circle", q_init_gamma=0.55, include_writhe_feature=True).double()
+
+    # 1. Open single curve (with explicit right-handed canonical frame)
+    s = torch.linspace(0.0, 2.5 * math.pi, 36, dtype=torch.float64)
+    curve = torch.stack([torch.sin(s) + 0.6 * torch.sin(2 * s), torch.cos(s) - 0.5 * torch.cos(2 * s), 0.7 * s], dim=-1)
+
+    def _curve_feats(pts: torch.Tensor) -> torch.Tensor:
+        frames = canonical_mirror_paired_frames(canonical_curve_frame(pts), dirs_half)
+        bs = [project_curve_to_braid(pts, fr[2], closed=False, max_strands=3, frame=fr) for fr in frames]
+        with torch.no_grad():
+            return ro.forward_features([bs])[0]
+
+    fc_o = _curve_feats(curve)
+    fc_r = _curve_feats(curve @ rot.T)
+    fc_m = _curve_feats(curve @ mir.T)
+    assert torch.allclose(fc_o, fc_r, atol=1e-12)
+    assert torch.allclose(fc_o[[0, 2, 4]], fc_m[[0, 2, 4]], atol=1e-12)
+    assert torch.allclose(fc_o[[1, 3, 5]], -fc_m[[1, 3, 5]], atol=1e-12)
+
+    # 2. Multi-strand open bundle (both mirror-paired sphere and equatorial ring via canonical frames)
+    bundle = _twisted_bundle(3, 24, 2.5 * math.pi)
+    for dirs_loc in (dirs_half, equatorial_ring_local(6)):
+        def _bundle_feats(b: torch.Tensor) -> torch.Tensor:
+            frames = canonical_mirror_paired_frames(canonical_bundle_frame(b), dirs_loc)
+            bs = [project_bundle_to_braid(b, fr[2], frame=fr) for fr in frames]
+            with torch.no_grad():
+                return ro.forward_features([bs])[0]
+
+        fb_o = _bundle_feats(bundle)
+        fb_r = _bundle_feats(bundle @ rot.T)
+        fb_m = _bundle_feats(bundle @ mir.T)
+        assert torch.allclose(fb_o, fb_r, atol=1e-12)
+        assert torch.allclose(fb_o[[0, 2, 4]], fb_m[[0, 2, 4]], atol=1e-12)
+        assert torch.allclose(fb_o[[1, 3, 5]], -fb_m[[1, 3, 5]], atol=1e-12)

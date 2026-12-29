@@ -192,6 +192,108 @@ def right_handed_frame(direction: torch.Tensor) -> Tuple[torch.Tensor, torch.Ten
     return u, v, d
 
 
+def canonical_bundle_frame(curves: torch.Tensor) -> torch.Tensor:
+    """Right-handed orthonormal frame `R = [e1, e2, e3]` `(3, 3)` for an open bundle `(S, N, 3)`.
+
+    Equivariant under proper rotations `Q in SO(3)`: `R(curves @ Q^T) == Q @ R(curves)`.
+    Under improper reflection `P in O(3)` (`det = -1`), `e1, e3` transform with `P` while
+    `e2 = e3 x e1` flips sign, so canonical coordinates transform strictly as `(x, y, z) -> (x, -y, z)`.
+    """
+    if curves.ndim != 3 or curves.shape[-1] != 3:
+        raise ValueError(f"Expected curves of shape (S, N, 3), got {tuple(curves.shape)}.")
+    pts = curves.detach().to(dtype=torch.float64)
+    cent = pts.mean(dim=(0, 1))
+    e3 = pts[:, -1, :].mean(dim=0) - pts[:, 0, :].mean(dim=0)
+    if float(e3.norm().item()) < 1e-8:
+        _, _, vh = torch.linalg.svd(pts.reshape(-1, 3) - cent, full_matrices=False)
+        e3 = vh[0]
+    e3 = e3 / e3.norm().clamp(min=1e-12)
+
+    r0 = pts[0, 0, :] - cent
+    e1 = r0 - torch.dot(r0, e3) * e3
+    if float(e1.norm().item()) < 1e-6:
+        rm = pts[0].mean(dim=0) - cent
+        e1 = rm - torch.dot(rm, e3) * e3
+    if float(e1.norm().item()) < 1e-8:
+        fallback = torch.tensor([1.0, 0.0, 0.0], device=pts.device, dtype=pts.dtype)
+        if abs(float(torch.dot(e3, fallback).item())) > 0.9:
+            fallback = torch.tensor([0.0, 1.0, 0.0], device=pts.device, dtype=pts.dtype)
+        e1 = fallback - torch.dot(fallback, e3) * e3
+    e1 = e1 / e1.norm().clamp(min=1e-12)
+    e2 = torch.linalg.cross(e3, e1)
+    e2 = e2 / e2.norm().clamp(min=1e-12)
+    return torch.stack([e1, e2, e3], dim=1)
+
+
+def canonical_curve_frame(points: torch.Tensor) -> torch.Tensor:
+    """Right-handed orthonormal frame `R = [e1, e2, e3]` `(3, 3)` for an open 3D curve `(N, 3)`.
+
+    Equivariant under proper rotations `Q in SO(3)` and reflects canonical coords as
+    `(x, y, z) -> (x, -y, z)` under improper reflections `P in O(3)` (`det = -1`).
+    """
+    if points.ndim != 2 or points.shape[-1] != 3:
+        raise ValueError(f"Expected points of shape (N, 3), got {tuple(points.shape)}.")
+    pts = points.detach().to(dtype=torch.float64)
+    cent = pts.mean(dim=0)
+    pc = pts - cent
+    e3 = pts[-1] - pts[0]
+    if float(e3.norm().item()) < 1e-8:
+        _, _, vh = torch.linalg.svd(pc, full_matrices=False)
+        e3 = vh[0]
+    e3 = e3 / e3.norm().clamp(min=1e-12)
+
+    r0 = pc[0] - torch.dot(pc[0], e3) * e3
+    if float(r0.norm().item()) < 1e-6:
+        perp = pc - torch.outer(pc @ e3, e3)
+        idx = int(torch.argmax(perp.norm(dim=-1)).item())
+        r0 = perp[idx]
+    if float(r0.norm().item()) < 1e-8:
+        fallback = torch.tensor([1.0, 0.0, 0.0], device=pts.device, dtype=pts.dtype)
+        if abs(float(torch.dot(e3, fallback).item())) > 0.9:
+            fallback = torch.tensor([0.0, 1.0, 0.0], device=pts.device, dtype=pts.dtype)
+        r0 = fallback - torch.dot(fallback, e3) * e3
+    e1 = r0 / r0.norm().clamp(min=1e-12)
+    e2 = torch.linalg.cross(e3, e1)
+    e2 = e2 / e2.norm().clamp(min=1e-12)
+    return torch.stack([e1, e2, e3], dim=1)
+
+
+def equatorial_ring_local(n_views: int = 16, device=None, dtype: torch.dtype = torch.float64) -> torch.Tensor:
+    """Return `n_views` unit directions evenly spaced in the canonical `(e1, e2)` plane perp to `e3`."""
+    ang = torch.arange(n_views, device=device, dtype=dtype) * (2.0 * math.pi / float(n_views))
+    return torch.stack([torch.cos(ang), torch.sin(ang), torch.zeros_like(ang)], dim=-1)
+
+
+def mirror_paired_sphere_local(n_half: int = 8, device=None, dtype: torch.dtype = torch.float64) -> torch.Tensor:
+    """Return `2 * n_half` local unit directions symmetric under `(x, y, z) -> (x, -y, z)`."""
+    base = fibonacci_sphere(n_half).to(device=device, dtype=dtype)
+    mir = base.clone()
+    mir[:, 1] = -mir[:, 1]
+    return torch.cat([base, mir], dim=0)
+
+
+def canonical_mirror_paired_frames(
+    basis: torch.Tensor,
+    dirs_local: torch.Tensor,
+) -> List[Tuple[torch.Tensor, torch.Tensor, torch.Tensor]]:
+    """Build `2 * len(dirs_local)` right-handed `(u, v, d)` triples in canonical frame `basis`.
+
+    For each local direction `d_loc` with local right-handed frame `(u_loc, v_loc, d_loc)`,
+    pairs it with its parity-matched right-handed twin `(M u_loc, M v_loc, -M d_loc)` where
+    `M = diag(1, -1, 1)`. Under any improper reflection `P in O(3)`, every projected
+    crossing keeps exact `(x, y)` order/slot while negating depth `z -> -z` identically.
+    """
+    R = basis.detach().to(dtype=torch.float64)
+    dl = dirs_local.detach().to(device=R.device, dtype=torch.float64)
+    mirror_vec = torch.tensor([1.0, -1.0, 1.0], device=R.device, dtype=torch.float64)
+    frames: List[Tuple[torch.Tensor, torch.Tensor, torch.Tensor]] = []
+    for k in range(dl.shape[0]):
+        ul, vl, d_l = right_handed_frame(dl[k])
+        frames.append((R @ ul, R @ vl, R @ d_l))
+        frames.append((R @ (ul * mirror_vec), R @ (vl * mirror_vec), R @ (-(d_l * mirror_vec))))
+    return frames
+
+
 def _segment_intersection_2d(
     ax0: float,
     ay0: float,
@@ -224,8 +326,10 @@ def project_bundle_to_braid(
     curves: torch.Tensor,
     direction: torch.Tensor,
     eps: float = 1e-9,
+    frame: Optional[Tuple[torch.Tensor, torch.Tensor, torch.Tensor]] = None,
 ) -> ProjectedBraid:
-    """Project an open multi-strand bundle `(S, N, 3)` onto `direction` and extract an exact Artin braid word.
+    """Project an open multi-strand bundle `(S, N, 3)` onto `direction` (or explicit `(u, v, d)` frame)
+    and extract an exact Artin braid word.
 
     Strands are ordered initially by their mean lateral `u`-coordinate at the start of the
     bundle and tracked across every pairwise transverse crossing sorted along the sweep axis `v`.
@@ -238,7 +342,12 @@ def project_bundle_to_braid(
         return ProjectedBraid(crossings=(), writhe=0, num_strands=S, num_crossings=0)
 
     pts = curves.detach().to(dtype=torch.float64)
-    u, v, d = right_handed_frame(direction.detach().to(dtype=torch.float64, device=pts.device))
+    if frame is None:
+        u, v, d = right_handed_frame(direction.detach().to(dtype=torch.float64, device=pts.device))
+    else:
+        u = frame[0].detach().to(dtype=torch.float64, device=pts.device)
+        v = frame[1].detach().to(dtype=torch.float64, device=pts.device)
+        d = frame[2].detach().to(dtype=torch.float64, device=pts.device)
     # Align sweep axis v with mean bundle direction so strands run monotonically forward
     bundle_axis = (pts[:, -1, :] - pts[:, 0, :]).mean(dim=0)
     proj_axis = torch.stack([torch.dot(bundle_axis, u), torch.dot(bundle_axis, v)], dim=0)
@@ -313,13 +422,14 @@ def project_curve_to_braid(
     closed: bool = True,
     max_strands: int = 3,
     eps: float = 1e-9,
+    frame: Optional[Tuple[torch.Tensor, torch.Tensor, torch.Tensor]] = None,
 ) -> ProjectedBraid:
-    """Project a single 3D curve `(N, 3)` onto `direction` and extract signed crossings + writhe.
+    """Project a single 3D curve `(N, 3)` onto `direction` (or explicit `(u, v, d)` frame).
 
     Computes all exact transverse 2D self-intersections with right-hand-rule crossing signs
     (preserving chirality and flipping identically under mirror reflection `r -> -r`).
-    Maps consecutive crossing events onto a `max_strands`-strand Kauffman braid word
-    ordered by curve intersection parameter.
+    Passing a canonical right-handed `frame=(u, v, d)` eliminates viewing-plane spin under
+    proper rotations `SO(3)` so crossing order and slot assignments remain strictly invariant.
     """
     if points.ndim != 2 or points.shape[-1] != 3:
         raise ValueError(f"Expected points of shape (N, 3), got {tuple(points.shape)}.")
@@ -329,7 +439,12 @@ def project_curve_to_braid(
     m_strands = max(2, int(max_strands))
 
     pts = points.detach().to(dtype=torch.float64)
-    u, v, d = right_handed_frame(direction.detach().to(dtype=torch.float64, device=pts.device))
+    if frame is None:
+        u, v, d = right_handed_frame(direction.detach().to(dtype=torch.float64, device=pts.device))
+    else:
+        u = frame[0].detach().to(dtype=torch.float64, device=pts.device)
+        v = frame[1].detach().to(dtype=torch.float64, device=pts.device)
+        d = frame[2].detach().to(dtype=torch.float64, device=pts.device)
     x = (pts * u).sum(dim=-1).cpu().tolist()
     y = (pts * v).sum(dim=-1).cpu().tolist()
     z = (pts * d).sum(dim=-1).cpu().tolist()
