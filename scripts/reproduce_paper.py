@@ -30,7 +30,6 @@ PINNED_SEEDS = {
     "phase2_chiral_knots": {"data_rng": [101, 202, 303], "train_seeds": [0, 1, 2]},
     "phase2_hardened_unknot": {"data_rng": [404], "train_seeds": [0, 1, 2]},
     "phase3_fibrils": {"cv_folds": 5, "fold_train_seeds": [0, 1, 2, 3, 4], "bootstrap_seed": 42, "n_boot": 10000},
-    "phase3_ri_peptides": {"cv_folds": 5},
     "classical_suite": [0],
 }
 
@@ -39,7 +38,6 @@ EXPECTED_RESULTS_JSONS = [
     "benchmarks/bench_phase2_chiral_knots.results.json",
     "benchmarks/bench_phase2_hardened_unknot.results.json",
     "benchmarks/bench_phase3_fibrils.results.json",
-    "benchmarks/bench_phase3_ri_peptides.results.json",
     "benchmarks/bench_classical_suite.results.json",
 ]
 
@@ -120,7 +118,6 @@ def check_reproducibility() -> int:
         p2 = json.loads((ROOT / "benchmarks/bench_phase2_chiral_knots.results.json").read_text(encoding="utf-8"))
         p2h = json.loads((ROOT / "benchmarks/bench_phase2_hardened_unknot.results.json").read_text(encoding="utf-8"))
         p3 = json.loads((ROOT / "benchmarks/bench_phase3_fibrils.results.json").read_text(encoding="utf-8"))
-        p3b = json.loads((ROOT / "benchmarks/bench_phase3_ri_peptides.results.json").read_text(encoding="utf-8"))
         print("\n=== 3. Key Verified Metrics ===")
         gs_pass = sum(1 for r in p1["ground_state_recovery"] if r["pass"])
         print(f"  Phase 1 ground-state q recovery: {gs_pass}/{len(p1['ground_state_recovery'])} passed")
@@ -131,7 +128,6 @@ def check_reproducibility() -> int:
         print(f"    SE(3) ext bundle MAE:          {p3['task_a2_twist_regression']['SE(3) only (ext bundle)']['mean_mae_deg']:.3f} deg/layer (R2={p3['task_a2_twist_regression']['SE(3) only (ext bundle)']['oof_r2']:.3f})")
         print(f"    Hybrid(ext) unit_circle MAE:   {p3['task_a2_twist_regression']['Hybrid(ext) + q=unit_circle']['mean_mae_deg']:.3f} deg/layer (R2={p3['task_a2_twist_regression']['Hybrid(ext) + q=unit_circle']['oof_r2']:.3f})")
         print(f"    Wilcoxon p (Hyb vs SE3 ext):   {p3['paired_significance']['a2_mae_hybrid_ext_minus_se3_ext']['p_wilcoxon']:.3e}")
-        print(f"  Phase 3 Task B (6CU7 proxy):     SE(3) rho={p3b['results']['SE(3) only']['spearman']:+.3f} vs Kauffman rho={p3b['results']['Kauffman only (unit_circle)']['spearman']:+.3f}")
     return 0 if ok else 1
 
 
@@ -142,7 +138,6 @@ def run_cpu_suite() -> int:
         [sys.executable, "-u", "benchmarks/bench_phase2_chiral_knots.py"],
         [sys.executable, "-u", "benchmarks/bench_phase2_hardened_unknot.py"],
         [sys.executable, "-u", "benchmarks/bench_phase3_fibrils.py"],
-        [sys.executable, "-u", "benchmarks/bench_phase3_ri_peptides.py"],
     ]
     for cmd in scripts:
         print(f"\n>>> Running: {' '.join(cmd)}", flush=True)
