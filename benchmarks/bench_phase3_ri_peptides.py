@@ -28,8 +28,8 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from scripts.fetch_phase3_pdbs import fetch_all
-from planar_eq.quantum.bio import HybridSE3KauffmanNet, parse_pdb_ca_chains
-from planar_eq.quantum.topology import encode_bundle_pool_braids, fibonacci_sphere
+from planar_eq.domains.bio.fibrils import HybridSE3KauffmanNet, parse_pdb_ca_chains
+from planar_eq.topology.kauffman import encode_bundle_pool_braids, fibonacci_sphere
 
 # Kyte-Doolittle hydropathy proxy for sequence-register compatibility
 KD = {

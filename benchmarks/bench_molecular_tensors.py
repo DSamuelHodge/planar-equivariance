@@ -22,7 +22,7 @@ import torch
 import torch.nn as nn
 from torch.utils.data import DataLoader, TensorDataset
 
-from planar_eq.molecular import (
+from planar_eq.domains.molecular import (
     CartesianElasticityMPNN,
     CartesianPolarizabilityNet,
     GaussianRadialBasis,

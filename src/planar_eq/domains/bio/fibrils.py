@@ -17,7 +17,7 @@ from typing import Dict, List, Literal, Optional, Sequence, Tuple
 import torch
 import torch.nn as nn
 
-from planar_eq.quantum.topology import (
+from planar_eq.topology.kauffman import (
     KauffmanBraidReadout,
     ProjectedBraid,
     TopoQMode,

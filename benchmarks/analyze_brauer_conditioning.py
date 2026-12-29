@@ -10,8 +10,8 @@ from __future__ import annotations
 
 import torch
 
-from planar_eq.diagrams import generate_basis, prune_dependent_basis
-from planar_eq.ops import (
+from planar_eq.core.diagrams import generate_basis, prune_dependent_basis
+from planar_eq.core.ops import (
     apply_factorization,
     decompose_stf_rank4,
     project_stf_rank2,

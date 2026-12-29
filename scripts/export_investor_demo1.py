@@ -40,17 +40,16 @@ from benchmarks.exp_flow_guidance_trefoil import (
     _make_trefoil_batch,
     _mean_writhe,
 )
-from planar_eq.quantum import (
-    HybridSE3KauffmanNet,
-    KauffmanBraidReadout,
+from planar_eq.domains.bio import HybridSE3KauffmanNet
+from planar_eq.topology import KauffmanBraidReadout, fibonacci_sphere
+from planar_eq.generative import (
     TopoConditionedFlowNet,
-    fibonacci_sphere,
     flow_matching_loss,
     make_kauffman_curve_readout,
     sample_cfg,
 )
-from planar_eq.quantum.bio import ProtofilamentSample, extend_helical_bundle
-from planar_eq.quantum.flow_guidance import _cfg_velocity
+from planar_eq.domains.bio.fibrils import ProtofilamentSample, extend_helical_bundle
+from planar_eq.generative.flow_guidance import _cfg_velocity
 
 # Curated showcase PDBs spanning Alzheimer's, Parkinson's, Abeta, and ALS/FTLD
 HERO_SPECS: List[Dict[str, str]] = [

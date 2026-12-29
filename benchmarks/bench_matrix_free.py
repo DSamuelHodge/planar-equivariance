@@ -6,7 +6,7 @@ import torch
 import torch.nn as nn
 
 from planar_eq import MatrixFreePlanarLinear, apply_factorization, generate_basis
-from planar_eq.cfd import InvariantGatedPlanarClosure, sample_incompressible_flow_gradients
+from planar_eq.domains.cfd import InvariantGatedPlanarClosure, sample_incompressible_flow_gradients
 
 
 class DenseCompiledPlanarLinear(nn.Module):

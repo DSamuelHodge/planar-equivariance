@@ -5,11 +5,10 @@ import math
 import pytest
 import torch
 
-from planar_eq.quantum import (
-    KauffmanBraidReadout,
+from planar_eq.topology import KauffmanBraidReadout, fibonacci_sphere
+from planar_eq.generative import (
     TopoAdaLNConditioner,
     TopoConditionedFlowNet,
-    fibonacci_sphere,
     flow_matching_loss,
     make_kauffman_curve_readout,
     sample_cfg,

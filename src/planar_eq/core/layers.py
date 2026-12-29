@@ -7,13 +7,13 @@ from typing import Callable, Optional, Sequence
 import torch
 import torch.nn as nn
 
-from planar_eq.diagrams import (
+from planar_eq.core.diagrams import (
     Factorization,
     generate_basis,
     normalize_group,
     prune_dependent_basis,
 )
-from planar_eq.ops import apply_factorization, symplectic_form
+from planar_eq.core.ops import apply_factorization, symplectic_form
 
 
 class MatrixFreePlanarLinear(nn.Module):

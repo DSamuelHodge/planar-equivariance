@@ -5,8 +5,8 @@ from pathlib import Path
 import pytest
 import torch
 
-from planar_eq.cfd import InvariantGatedPlanarClosure, sample_incompressible_flow_gradients
-from planar_eq.export import export_onnx, export_pt2
+from planar_eq.domains.cfd import InvariantGatedPlanarClosure, sample_incompressible_flow_gradients
+from planar_eq.core.export import export_onnx, export_pt2
 
 
 def test_pt2_export_parity(tmp_path: Path):

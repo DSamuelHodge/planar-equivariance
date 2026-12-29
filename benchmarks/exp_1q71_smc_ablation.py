@@ -51,16 +51,15 @@ from exp_lasso_1q71 import (  # noqa: E402
     load_1q71_nmr_models,
 )
 from exp_lasso_guardrail import _seg_seg_dist  # noqa: E402
-from planar_eq.quantum import (  # noqa: E402
-    KauffmanBraidReadout,
+from planar_eq.topology import KauffmanBraidReadout, fibonacci_sphere
+from planar_eq.generative import (
     TopoAdaLNConditioner,
     TopoConditionedFlowNet,
-    fibonacci_sphere,
     flow_matching_loss,
     make_kauffman_curve_readout,
     sample_cfg,
 )
-from planar_eq.quantum.flow_guidance import _cfg_velocity, _systematic_resample  # noqa: E402
+from planar_eq.generative.flow_guidance import _cfg_velocity, _systematic_resample  # noqa: E402
 
 
 # ---------------------------------------------------------------------------

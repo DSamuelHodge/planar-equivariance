@@ -13,7 +13,7 @@ import torch
 import torch.nn as nn
 from torch.utils.data import DataLoader, TensorDataset
 
-from planar_eq.cfd import (
+from planar_eq.domains.cfd import (
     InvariantGatedPlanarClosure,
     nonlinear_pope_target,
     project_realizable,

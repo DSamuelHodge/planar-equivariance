@@ -331,7 +331,7 @@ def prune_dependent_basis(
     """
     import torch
 
-    from planar_eq.ops import apply_factorization
+    from planar_eq.core.ops import apply_factorization
 
     if len(basis) <= 1 and in_symmetrizer is None and out_symmetrizer is None:
         return list(basis)

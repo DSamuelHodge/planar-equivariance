@@ -33,8 +33,8 @@ from exp_lasso_1q71 import (  # noqa: E402
     evaluate_1q71_oracle,
     run_1q71_guardrail_experiment,
 )
-from planar_eq.quantum import sample_cfg  # noqa: E402
-from planar_eq.quantum.flow_guidance import _cfg_velocity  # noqa: E402
+from planar_eq.generative import sample_cfg  # noqa: E402
+from planar_eq.generative.flow_guidance import _cfg_velocity  # noqa: E402
 
 
 @torch.no_grad()

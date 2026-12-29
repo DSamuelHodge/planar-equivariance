@@ -3,10 +3,10 @@
 import pytest
 import torch
 
-from planar_eq.layers import MatrixFreePlanarLinear
-from planar_eq.ops import voigt_psd_square
+from planar_eq.core.layers import MatrixFreePlanarLinear
+from planar_eq.core.ops import voigt_psd_square
 from planar_eq.quantum.primitives import build_uq_sl2_coproducts, build_uq_sl2_primitives
-from planar_eq.quantum.xxz import (
+from planar_eq.domains.condensed.xxz import (
     MPSQuantumPlanarVQE,
     _analytic_cup_svd,
     build_pauli_xxz_bond,
@@ -201,7 +201,7 @@ def test_safe_svd_complex_truncated_gradcheck():
         W = W + W.mH
 
         def fn(X):
-            from planar_eq.quantum.xxz import safe_svd
+            from planar_eq.domains.condensed.xxz import safe_svd
             U, S, Vh = safe_svd(X)
             M = U[:, :r] @ torch.diag(S[:r].to(X.dtype)) @ Vh[:r, :]
             return torch.einsum("ij,ik,kj->", M.conj(), W, M).real

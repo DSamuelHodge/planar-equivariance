@@ -16,7 +16,7 @@ from exp_lasso_guardrail import (  # noqa: E402
     evaluate_lasso_oracle,
     generate_lasso_dataset,
 )
-from planar_eq.quantum import TopoAdaLNConditioner, TopoConditionedFlowNet  # noqa: E402
+from planar_eq.generative import TopoAdaLNConditioner, TopoConditionedFlowNet  # noqa: E402
 
 
 def test_lasso_oracle_classifies_all_three_classes():

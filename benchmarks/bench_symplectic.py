@@ -17,7 +17,7 @@ import torch
 import torch.nn as nn
 from torch.utils.data import DataLoader, TensorDataset
 
-from planar_eq.symplectic import (
+from planar_eq.domains.symplectic import (
     SymplecticPlanarFlow,
     anharmonic_symplectic_rhs,
     rk4_step,

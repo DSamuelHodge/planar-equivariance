@@ -2,7 +2,7 @@
 
 import torch
 
-from planar_eq.molecular import (
+from planar_eq.domains.molecular import (
     CartesianACEElasticityMPNN,
     CartesianACEPolarizabilityNet,
     CartesianElasticityMPNN,

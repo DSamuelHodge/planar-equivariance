@@ -8,7 +8,7 @@ import time
 
 import torch
 
-from planar_eq.quantum import (
+from planar_eq.domains.condensed import (
     MPSQuantumPlanarVQE,
     QuantumPlanarXXZ,
     apply_xxz_matrix_free,

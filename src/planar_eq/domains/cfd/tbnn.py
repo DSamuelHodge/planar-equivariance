@@ -5,8 +5,8 @@ from __future__ import annotations
 import torch
 import torch.nn as nn
 
-from planar_eq.cfd.realizability import project_realizable, project_symmetric_traceless
-from planar_eq.layers import MatrixFreePlanarLinear
+from planar_eq.domains.cfd.realizability import project_realizable, project_symmetric_traceless
+from planar_eq.core.layers import MatrixFreePlanarLinear
 
 
 class InvariantGatedPlanarClosure(nn.Module):

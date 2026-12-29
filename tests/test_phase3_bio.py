@@ -5,16 +5,15 @@ from pathlib import Path
 import pytest
 import torch
 
-from planar_eq.quantum import (
+from planar_eq.domains.bio import (
     HybridSE3KauffmanNet,
-    encode_bundle_pool_braids,
     extend_helical_bundle,
     extract_protofilament_stacks,
     extract_se3_bundle_features,
     extract_se3_protofilament_features,
-    fibonacci_sphere,
     parse_pdb_ca_chains,
 )
+from planar_eq.topology import encode_bundle_pool_braids, fibonacci_sphere
 
 
 def _write_synthetic_amyloid_pdb(path: Path, twist_deg: float = -2.0, rise: float = 4.8, num_rungs: int = 5) -> None:

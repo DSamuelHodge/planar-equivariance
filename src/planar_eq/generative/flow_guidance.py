@@ -25,7 +25,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from planar_eq.quantum.topology import KauffmanBraidReadout, encode_curve_pool_braids
+from planar_eq.topology.kauffman import KauffmanBraidReadout, encode_curve_pool_braids
 
 ReadoutFn = Callable[[torch.Tensor], torch.Tensor]
 

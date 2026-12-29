@@ -47,11 +47,10 @@ from exp_lasso_1q71 import (  # noqa: E402
     generate_1q71_dataset,
     load_1q71_nmr_models,
 )
-from planar_eq.quantum import (  # noqa: E402
-    KauffmanBraidReadout,
+from planar_eq.topology import KauffmanBraidReadout, fibonacci_sphere
+from planar_eq.generative import (
     TopoAdaLNConditioner,
     TopoConditionedFlowNet,
-    fibonacci_sphere,
     flow_matching_loss,
     make_kauffman_curve_readout,
     sample_cfg,

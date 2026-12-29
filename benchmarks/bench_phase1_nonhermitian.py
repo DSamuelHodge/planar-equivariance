@@ -18,7 +18,7 @@ from pathlib import Path
 
 import torch
 
-from planar_eq.quantum import (
+from planar_eq.domains.condensed import (
     MPSQuantumPlanarVQE,
     apply_xxz_matrix_free,
     build_pauli_xxz_bond,

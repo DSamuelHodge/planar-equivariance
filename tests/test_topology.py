@@ -5,9 +5,8 @@ import math
 import pytest
 import torch
 
-from planar_eq.quantum import (
+from planar_eq.topology import (
     KauffmanBraidReadout,
-    build_uq_sl2_primitives,
     encode_bundle_pool_braids,
     encode_curve_pool_braids,
     fibonacci_sphere,
@@ -16,6 +15,7 @@ from planar_eq.quantum import (
     project_curve_to_braid,
     right_handed_frame,
 )
+from planar_eq.quantum import build_uq_sl2_primitives
 
 
 def _trefoil(n: int = 48, handedness: int = 1) -> torch.Tensor:

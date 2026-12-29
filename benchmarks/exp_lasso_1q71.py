@@ -35,12 +35,14 @@ if str(ROOT / "benchmarks") not in sys.path:
     sys.path.insert(0, str(ROOT / "benchmarks"))
 
 from exp_lasso_guardrail import evaluate_lasso_oracle  # noqa: E402
-from planar_eq.quantum import (  # noqa: E402
+from planar_eq.topology import (
     KauffmanBraidReadout,
-    TopoAdaLNConditioner,
-    TopoConditionedFlowNet,
     encode_bundle_pool_braids,
     fibonacci_sphere,
+)
+from planar_eq.generative import (
+    TopoAdaLNConditioner,
+    TopoConditionedFlowNet,
     flow_matching_loss,
     make_kauffman_curve_readout,
     sample_cfg,

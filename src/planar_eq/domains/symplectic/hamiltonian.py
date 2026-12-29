@@ -5,8 +5,8 @@ from __future__ import annotations
 import torch
 import torch.nn as nn
 
-from planar_eq.layers import MatrixFreePlanarLinear
-from planar_eq.ops import symplectic_form
+from planar_eq.core.layers import MatrixFreePlanarLinear
+from planar_eq.core.ops import symplectic_form
 
 
 def symplectic_inner_product(z1: torch.Tensor, z2: torch.Tensor) -> torch.Tensor:

@@ -31,7 +31,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from planar_eq.quantum import (
+from planar_eq.topology import (
     KauffmanBraidReadout,
     encode_curve_pool_braids,
     fibonacci_sphere,

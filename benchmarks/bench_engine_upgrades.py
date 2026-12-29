@@ -12,8 +12,8 @@ from __future__ import annotations
 import time
 import torch
 
-from planar_eq.layers import MatrixFreePlanarLinear
-from planar_eq.quantum.xxz import (
+from planar_eq.core.layers import MatrixFreePlanarLinear
+from planar_eq.domains.condensed.xxz import (
     MPSQuantumPlanarVQE,
     build_pauli_xxz_bond,
     compute_energy_and_variance,

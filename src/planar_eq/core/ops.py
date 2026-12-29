@@ -12,7 +12,7 @@ from typing import List, Optional, Tuple
 
 import torch
 
-from planar_eq.diagrams import Factorization, normalize_group
+from planar_eq.core.diagrams import Factorization, normalize_group
 
 
 def symplectic_form(

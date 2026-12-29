@@ -40,7 +40,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from scripts.fetch_phase3_pdbs import CURATED_FIBRIL_PDBS, EXPANDED_FIBRIL_PDBS, fetch_all
-from planar_eq.quantum.bio import (
+from planar_eq.domains.bio.fibrils import (
     HybridSE3KauffmanNet,
     ProtofilamentSample,
     extend_helical_bundle,
@@ -49,7 +49,7 @@ from planar_eq.quantum.bio import (
     extract_se3_protofilament_features,
     parse_pdb_ca_chains,
 )
-from planar_eq.quantum.topology import encode_bundle_pool_braids, fibonacci_sphere
+from planar_eq.topology.kauffman import encode_bundle_pool_braids, fibonacci_sphere
 
 ALL_FAMILIES = ["alpha_syn", "tau", "abeta", "tdp43", "iapp"]
 PILOT_FAMILIES = ["alpha_syn", "tau", "abeta"]

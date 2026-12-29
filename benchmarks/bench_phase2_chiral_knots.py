@@ -27,14 +27,14 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from planar_eq.quantum import (
+from planar_eq.topology import (
     KauffmanBraidReadout,
-    build_uq_sl2_primitives,
     encode_bundle_pool_braids,
     encode_curve_pool_braids,
     fibonacci_sphere,
     kauffman_quantum_trace,
 )
+from planar_eq.quantum import build_uq_sl2_primitives
 
 
 def _random_so3(rng: torch.Generator) -> torch.Tensor:

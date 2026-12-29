@@ -5,7 +5,7 @@ import torch
 import torch.nn as nn
 from torch.utils.data import DataLoader
 
-from planar_eq.cfd import (
+from planar_eq.domains.cfd import (
     InvariantGatedPlanarClosure,
     McConkeyTurbulenceDataset,
     project_realizable,

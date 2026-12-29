@@ -21,7 +21,7 @@ from pathlib import Path
 import torch
 
 from planar_eq import MatrixFreePlanarLinear
-from planar_eq.ops import symplectic_form
+from planar_eq.core.ops import symplectic_form
 
 
 def _sync(device: torch.device) -> None:

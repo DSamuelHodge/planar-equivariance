@@ -9,7 +9,7 @@ import numpy as np
 import torch
 from torch.utils.data import Dataset
 
-from planar_eq.cfd.realizability import project_realizable
+from planar_eq.domains.cfd.realizability import project_realizable
 
 
 def sample_incompressible_flow_gradients(

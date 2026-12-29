@@ -3,8 +3,8 @@
 import pytest
 import torch
 
-from planar_eq.ops import symplectic_form
-from planar_eq.symplectic import (
+from planar_eq.core.ops import symplectic_form
+from planar_eq.domains.symplectic import (
     SymplecticPlanarFlow,
     anharmonic_symplectic_rhs,
     rk4_step,

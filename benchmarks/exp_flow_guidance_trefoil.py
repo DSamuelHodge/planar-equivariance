@@ -20,11 +20,13 @@ from typing import Dict, List
 
 import torch
 
-from planar_eq.quantum import (
+from planar_eq.topology import (
     KauffmanBraidReadout,
-    TopoConditionedFlowNet,
     encode_curve_pool_braids,
     fibonacci_sphere,
+)
+from planar_eq.generative import (
+    TopoConditionedFlowNet,
     flow_matching_loss,
     make_kauffman_curve_readout,
     sample_cfg,

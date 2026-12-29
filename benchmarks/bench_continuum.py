@@ -12,7 +12,7 @@ import time
 import torch
 import torch.nn as nn
 
-from planar_eq.layers import MatrixFreePlanarLinear
+from planar_eq.core.layers import MatrixFreePlanarLinear
 
 
 def get_device() -> tuple[torch.device, object | None]:

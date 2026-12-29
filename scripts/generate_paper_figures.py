@@ -27,7 +27,7 @@ from benchmarks.bench_phase3_fibrils import (
     _make_pdb_grouped_folds,
     _train_eval_fold_reg,
 )
-from planar_eq.quantum import (
+from planar_eq.topology import (
     KauffmanBraidReadout,
     encode_bundle_pool_braids,
     fibonacci_sphere,
