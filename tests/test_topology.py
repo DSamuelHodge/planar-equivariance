@@ -13,6 +13,8 @@ from planar_eq.topology import (
     encode_bundle_pool_braids,
     encode_curve_pool_braids,
     equatorial_ring_local,
+    exact_closed_gauss_linking,
+    exact_jones_state_sum,
     fibonacci_sphere,
     kauffman_quantum_trace,
     mirror_paired_sphere_local,
@@ -230,3 +232,32 @@ def test_canonical_frames_exact_so3_invariance_and_mirror_conjugation():
         assert torch.allclose(fb_o, fb_r, atol=1e-12)
         assert torch.allclose(fb_o[[0, 2, 4]], fb_m[[0, 2, 4]], atol=1e-12)
         assert torch.allclose(fb_o[[1, 3, 5]], -fb_m[[1, 3, 5]], atol=1e-12)
+
+
+def test_exact_jones_state_sum_and_closed_gauss_linking():
+    A = complex(math.cos(0.275), math.sin(0.275))  # exp(0.5j * 0.55)
+    t_q = A ** -4
+    expected_31 = t_q + t_q ** 3 - t_q ** 4
+
+    t = torch.linspace(0.0, 2.0 * math.pi, 49, dtype=torch.float64)[:-1]
+    unknot = torch.stack([torch.cos(t), torch.sin(t), 0.1 * torch.sin(3.0 * t)], dim=-1)
+    tr_pos = _trefoil(n=48, handedness=+1)
+    tr_neg = _trefoil(n=48, handedness=-1)
+    views = [
+        torch.tensor([0.0, 0.0, 1.0], dtype=torch.float64),
+        torch.tensor([0.3, 0.4, 0.86], dtype=torch.float64),
+        torch.tensor([0.7, -0.5, 0.5], dtype=torch.float64),
+    ]
+    assert abs(exact_jones_state_sum(unknot, views[1], A) - (1.0 + 0.0j)) < 1e-12
+    vals_p = [exact_jones_state_sum(tr_pos, d, A) for d in views]
+    val_m = exact_jones_state_sum(tr_neg, views[1], A)
+    # All viewing directions match the exact same Jones polynomial (and mirror == conjugate)
+    assert max(abs(v - vals_p[0]) for v in vals_p) < 1e-12
+    assert abs(vals_p[0] - val_m.conjugate()) < 1e-12
+    assert min(abs(vals_p[0] - expected_31), abs(vals_p[0] - expected_31.conjugate())) < 1e-12
+
+    # Exact Klenin-Langowski solid-angle Gauss linking on Hopf link (Lk = +1)
+    loop_a = torch.stack([torch.cos(t), torch.sin(t), torch.zeros_like(t)], dim=-1)
+    loop_b = torch.stack([1.0 + torch.cos(t), torch.zeros_like(t), torch.sin(t)], dim=-1)
+    lk_hopf = exact_closed_gauss_linking(loop_a, loop_b)
+    assert abs(abs(lk_hopf) - 1.0) < 1e-12

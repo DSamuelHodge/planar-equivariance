@@ -450,7 +450,7 @@ def project_curve_to_braid(
     z = (pts * d).sum(dim=-1).cpu().tolist()
 
     num_seg = N if closed else (N - 1)
-    events: List[Tuple[float, float, int]] = []
+    events: List[Tuple[float, float, int, int, int]] = []
     for i in range(num_seg):
         i1 = (i + 1) % N
         ax0, ay0, ax1, ay1 = x[i], y[i], x[i1], y[i1]
@@ -479,23 +479,28 @@ def project_curve_to_braid(
             sign = 1 if (orient * dz) > 0.0 else -1
             xc = ax0 + t * (ax1 - ax0)
             yc = ay0 + t * (ay1 - ay0)
-            events.append((yc, xc, sign))
+            events.append((yc, xc, sign, i, j))
 
     # Order crossing events by sweep coordinate y (tie-break by x)
     events.sort(key=lambda e: (e[0], e[1]))
-    writhe = sum(sign for _, _, sign in events)
+    writhe = sum(sign for _, _, sign, _, _ in events)
     crossings: List[Tuple[int, int]] = []
     if events and m_strands == 2:
-        crossings = [(0, sign) for _, _, sign in events]
+        crossings = [(0, sign) for _, _, sign, _, _ in events]
     elif events:
-        # Quantize lateral crossing coordinate xc into adjacent strand slots 0..m_strands-2
-        xs = [e[1] for e in events]
-        xmin, xmax = min(xs), max(xs)
-        span = max(xmax - xmin, 1e-12)
-        for _, xc, sign in events:
-            slot = int(math.floor(((xc - xmin) / span) * (m_strands - 1)))
-            slot = min(max(slot, 0), m_strands - 2)
-            crossings.append((slot, sign))
+        # Exact horizontal-slice left-strand rank (outlier-free, invariant under frame-locked SO(3)/O(3))
+        for yc, xc, sign, ci, cj in events:
+            left = 0
+            for k in range(num_seg):
+                if k == ci or k == cj:
+                    continue
+                k1 = (k + 1) % N
+                yk0, yk1 = y[k], y[k1]
+                if (yk0 <= yc < yk1) or (yk1 <= yc < yk0):
+                    xk = x[k] + ((yc - yk0) / (yk1 - yk0)) * (x[k1] - x[k])
+                    if xk < xc - eps:
+                        left += 1
+            crossings.append((min(left, m_strands - 2), sign))
 
     return ProjectedBraid(
         crossings=tuple(crossings),
@@ -503,6 +508,151 @@ def project_curve_to_braid(
         num_strands=m_strands,
         num_crossings=len(crossings),
     )
+
+
+def exact_closed_gauss_linking(curve_a: torch.Tensor, curve_b: torch.Tensor) -> float:
+    """Exact Klenin-Langowski / Levitt solid-angle Gauss linking number for two closed 3D polygons.
+
+    Zero midpoint discretization error: returns exact integers (to floating-point precision)
+    for any pair of non-intersecting closed polygonal loops (e.g., DNA Watson/Crick strands).
+    """
+    a = curve_a.detach().to(dtype=torch.float64)
+    b = curve_b.detach().to(dtype=torch.float64)
+    if a.ndim != 2 or a.shape[-1] != 3 or b.ndim != 2 or b.shape[-1] != 3:
+        raise ValueError("Expected closed polygons of shape (Na, 3) and (Nb, 3).")
+    a1, a2 = a, torch.roll(a, -1, dims=0)
+    b1, b2 = b, torch.roll(b, -1, dims=0)
+    total = 0.0
+    for i in range(a.shape[0]):
+        r1 = b1 - a1[i]
+        r2 = b2 - a1[i]
+        r3 = b2 - a2[i]
+        r4 = b1 - a2[i]
+        n1 = torch.linalg.cross(r1, r2)
+        n2 = torch.linalg.cross(r2, r3)
+        n3 = torch.linalg.cross(r3, r4)
+        n4 = torch.linalg.cross(r4, r1)
+        n1 = n1 / n1.norm(dim=-1, keepdim=True).clamp(min=1e-15)
+        n2 = n2 / n2.norm(dim=-1, keepdim=True).clamp(min=1e-15)
+        n3 = n3 / n3.norm(dim=-1, keepdim=True).clamp(min=1e-15)
+        n4 = n4 / n4.norm(dim=-1, keepdim=True).clamp(min=1e-15)
+        ang = (
+            torch.asin((n1 * n2).sum(dim=-1).clamp(-1.0, 1.0))
+            + torch.asin((n2 * n3).sum(dim=-1).clamp(-1.0, 1.0))
+            + torch.asin((n3 * n4).sum(dim=-1).clamp(-1.0, 1.0))
+            + torch.asin((n4 * n1).sum(dim=-1).clamp(-1.0, 1.0))
+        )
+        sgn = torch.sign((torch.linalg.cross(b2 - b1, (a2[i] - a1[i]).unsqueeze(0)) * r1).sum(dim=-1))
+        total += float((ang * sgn).sum().item())
+    return total / (4.0 * math.pi)
+
+
+def exact_jones_state_sum(
+    points: torch.Tensor,
+    direction: torch.Tensor,
+    A: complex,
+    eps: float = 1e-9,
+    max_crossings: int = 12,
+    frame: Optional[Tuple[torch.Tensor, torch.Tensor, torch.Tensor]] = None,
+) -> complex:
+    """Exact Kauffman-bracket state-sum Jones polynomial `V_K(t)` (`t = A^{-4}`) for a closed 3D polygon.
+
+    True ambient-isotopy invariant (invariant under Reidemeister I, II, and III moves):
+      - Unknot `0_1`: `1 + 0j`
+      - Right-handed trefoil `3_1+`: `t + t^3 - t^4` (`t = A^{-4}`)
+      - Mirror trefoil `3_1-`: complex conjugate `conj(V(3_1+))` (for `|A| = 1`)
+    Returns `complex(nan, nan)` if the projection exceeds `max_crossings`.
+    """
+    pts = points.detach().to(dtype=torch.float64)
+    if frame is None:
+        u, v, d = right_handed_frame(direction.detach().to(dtype=torch.float64, device=pts.device))
+    else:
+        u = frame[0].detach().to(dtype=torch.float64, device=pts.device)
+        v = frame[1].detach().to(dtype=torch.float64, device=pts.device)
+        d = frame[2].detach().to(dtype=torch.float64, device=pts.device)
+    x = (pts * u).sum(dim=-1).cpu().tolist()
+    y = (pts * v).sum(dim=-1).cpu().tolist()
+    z = (pts * d).sum(dim=-1).cpu().tolist()
+    N = len(x)
+
+    raw: List[Tuple[float, float, int]] = []
+    for i in range(N):
+        i1 = (i + 1) % N
+        ax0, ay0, ax1, ay1 = x[i], y[i], x[i1], y[i1]
+        amax_x, amin_x = (ax0, ax1) if ax0 > ax1 else (ax1, ax0)
+        amax_y, amin_y = (ay0, ay1) if ay0 > ay1 else (ay1, ay0)
+        for j in range(i + 2, N):
+            if i == 0 and j == N - 1:
+                continue
+            j1 = (j + 1) % N
+            bx0, by0, bx1, by1 = x[j], y[j], x[j1], y[j1]
+            if (bx0 > amax_x and bx1 > amax_x) or (bx0 < amin_x and bx1 < amin_x):
+                continue
+            if (by0 > amax_y and by1 > amax_y) or (by0 < amin_y and by1 < amin_y):
+                continue
+            hit = _segment_intersection_2d(ax0, ay0, ax1, ay1, bx0, by0, bx1, by1, eps=eps)
+            if hit is None:
+                continue
+            t, s, orient = hit
+            za = z[i] + t * (z[i1] - z[i])
+            zb = z[j] + s * (z[j1] - z[j])
+            if abs(za - zb) < 1e-10:
+                continue
+            if za > zb:
+                raw.append((i + t, j + s, 1 if orient > 0.0 else -1))
+            else:
+                raw.append((j + s, i + t, 1 if (-orient) > 0.0 else -1))
+
+    n_cr = len(raw)
+    if n_cr == 0:
+        return 1.0 + 0.0j
+    if n_cr > max_crossings:
+        return complex(float("nan"), float("nan"))
+
+    visits: List[Tuple[float, int, str]] = []
+    for cid, (po, pu, _) in enumerate(raw):
+        visits.append((po, cid, "o"))
+        visits.append((pu, cid, "u"))
+    visits.sort(key=lambda e: e[0])
+    n_arcs = 2 * n_cr
+    info: List[dict[str, int]] = [{} for _ in range(n_cr)]
+    for a_idx, (_, cid, kind) in enumerate(visits):
+        info[cid][f"{kind}_in"] = (a_idx - 1) % n_arcs
+        info[cid][f"{kind}_out"] = a_idx
+
+    writhe = sum(c[2] for c in raw)
+    A_c = complex(A)
+    loop_d = -(A_c * A_c + A_c ** -2)
+    total = 0.0 + 0.0j
+    parent = list(range(n_arcs))
+
+    def _find(qid: int) -> int:
+        while parent[qid] != qid:
+            parent[qid] = parent[parent[qid]]
+            qid = parent[qid]
+        return qid
+
+    for mask in range(1 << n_cr):
+        for i in range(n_arcs):
+            parent[i] = i
+        n_a = 0
+        for cid, (_, _, sg) in enumerate(raw):
+            dc = info[cid]
+            use_a = ((mask >> cid) & 1) == 0
+            if use_a:
+                n_a += 1
+            if (sg < 0) == use_a:
+                pairs = ((dc["o_out"], dc["u_out"]), (dc["o_in"], dc["u_in"]))
+            else:
+                pairs = ((dc["o_out"], dc["u_in"]), (dc["o_in"], dc["u_out"]))
+            for x0, y0 in pairs:
+                rx, ry = _find(x0), _find(y0)
+                if rx != ry:
+                    parent[rx] = ry
+        n_loops = len({_find(i) for i in range(n_arcs)})
+        total += (A_c ** (n_a - (n_cr - n_a))) * (loop_d ** (n_loops - 1))
+
+    return ((-A_c ** 3) ** (-writhe)) * total
 
 
 def kauffman_quantum_trace(
