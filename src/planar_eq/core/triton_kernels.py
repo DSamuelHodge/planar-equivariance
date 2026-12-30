@@ -40,23 +40,26 @@ if HAS_TRITON:
     # ------------------------------------------------------------------
 
     _FPG_CONFIGS = [
+        triton.Config({"BLOCK_O": 16, "BLOCK_P": 64, "BLOCK_C": 16}, num_warps=4),
         triton.Config({"BLOCK_O": 32, "BLOCK_P": 32, "BLOCK_C": 32}, num_warps=4),
-        triton.Config({"BLOCK_O": 64, "BLOCK_P": 32, "BLOCK_C": 32}, num_warps=4),
         triton.Config({"BLOCK_O": 32, "BLOCK_P": 64, "BLOCK_C": 32}, num_warps=4),
+        triton.Config({"BLOCK_O": 64, "BLOCK_P": 32, "BLOCK_C": 32}, num_warps=4),
         triton.Config({"BLOCK_O": 64, "BLOCK_P": 64, "BLOCK_C": 32}, num_warps=8),
     ]
 
     _FPG_BWD_X_CONFIGS = [
+        triton.Config({"BLOCK_C": 16, "BLOCK_P": 64, "BLOCK_O": 16}, num_warps=4),
         triton.Config({"BLOCK_C": 32, "BLOCK_P": 32, "BLOCK_O": 32}, num_warps=4),
-        triton.Config({"BLOCK_C": 64, "BLOCK_P": 32, "BLOCK_O": 32}, num_warps=4),
         triton.Config({"BLOCK_C": 32, "BLOCK_P": 64, "BLOCK_O": 32}, num_warps=4),
+        triton.Config({"BLOCK_C": 64, "BLOCK_P": 32, "BLOCK_O": 32}, num_warps=4),
         triton.Config({"BLOCK_C": 64, "BLOCK_P": 64, "BLOCK_O": 32}, num_warps=8),
     ]
 
     _FPG_BWD_W_CONFIGS = [
+        triton.Config({"BLOCK_O": 16, "BLOCK_C": 16, "BLOCK_P": 64}, num_warps=4),
         triton.Config({"BLOCK_O": 32, "BLOCK_C": 32, "BLOCK_P": 32}, num_warps=4),
+        triton.Config({"BLOCK_O": 32, "BLOCK_C": 32, "BLOCK_P": 64}, num_warps=4),
         triton.Config({"BLOCK_O": 64, "BLOCK_C": 32, "BLOCK_P": 32}, num_warps=4),
-        triton.Config({"BLOCK_O": 32, "BLOCK_C": 64, "BLOCK_P": 32}, num_warps=4),
         triton.Config({"BLOCK_O": 64, "BLOCK_C": 64, "BLOCK_P": 32}, num_warps=8),
     ]
 
@@ -81,10 +84,14 @@ if HAS_TRITON:
         BLOCK_P: tl.constexpr,
         BLOCK_C: tl.constexpr,
     ):
-        """Fused permutation-gather + channel matmul without (B, G, C_out, n^l) buffer."""
-        pid_b = tl.program_id(0)
+        """Fused permutation-gather + channel matmul without (B, G, C_out, n^l) buffer.
+
+        Grid order ``(P, O, B)`` keeps concurrent SMs on the same batch slice ``x[b]``
+        so scattered ``p_idx`` gathers stay L2-resident at high ``n``.
+        """
+        pid_p = tl.program_id(0)
         pid_o = tl.program_id(1)
-        pid_p = tl.program_id(2)
+        pid_b = tl.program_id(2)
 
         offs_o = pid_o * BLOCK_O + tl.arange(0, BLOCK_O)
         offs_p = pid_p * BLOCK_P + tl.arange(0, BLOCK_P)
@@ -136,10 +143,14 @@ if HAS_TRITON:
         BLOCK_P: tl.constexpr,
         BLOCK_O: tl.constexpr,
     ):
-        """Fused backward pass w.r.t. input tensor X using inverse permutation table."""
-        pid_b = tl.program_id(0)
+        """Fused backward pass w.r.t. input tensor X using inverse permutation table.
+
+        Grid order ``(P, C, B)`` keeps concurrent SMs on the same batch slice ``dO[b]``
+        so scattered ``p_inv`` gathers stay L2-resident at high ``n``.
+        """
+        pid_p = tl.program_id(0)
         pid_c = tl.program_id(1)
-        pid_p = tl.program_id(2)
+        pid_b = tl.program_id(2)
 
         offs_c = pid_c * BLOCK_C + tl.arange(0, BLOCK_C)
         offs_p = pid_p * BLOCK_P + tl.arange(0, BLOCK_P)
@@ -187,15 +198,19 @@ if HAS_TRITON:
         n_sp,
         G,
         SPLIT_B,
+        SPLIT_P,
         ALLOW_TF32: tl.constexpr,
         BLOCK_O: tl.constexpr,
         BLOCK_C: tl.constexpr,
         BLOCK_P: tl.constexpr,
     ):
-        """Split-B parallel backward pass w.r.t. group weights W (accumulated in fp32)."""
-        pid_gs = tl.program_id(0)
-        pid_g = pid_gs // SPLIT_B
-        pid_s = pid_gs % SPLIT_B
+        """Split-(B, P) parallel backward pass w.r.t. group weights W (accumulated in fp32)."""
+        pid_gsp = tl.program_id(0)
+        split_tot = SPLIT_B * SPLIT_P
+        pid_g = pid_gsp // split_tot
+        rem = pid_gsp % split_tot
+        pid_sb = rem // SPLIT_P
+        pid_sp = rem % SPLIT_P
         pid_o = tl.program_id(1)
         pid_c = tl.program_id(2)
 
@@ -205,14 +220,18 @@ if HAS_TRITON:
         mask_c = offs_c < C_in
 
         chunk_b = tl.cdiv(B, SPLIT_B)
-        b0 = pid_s * chunk_b
+        b0 = pid_sb * chunk_b
         b1 = tl.minimum(b0 + chunk_b, B)
+
+        chunk_p = tl.cdiv(n_sp, SPLIT_P)
+        p_start = pid_sp * chunk_p
+        p_end = tl.minimum(p_start + chunk_p, n_sp)
 
         acc = tl.zeros((BLOCK_O, BLOCK_C), dtype=tl.float32)
 
-        for p0 in range(0, n_sp, BLOCK_P):
+        for p0 in range(p_start, p_end, BLOCK_P):
             offs_p = p0 + tl.arange(0, BLOCK_P)
-            mask_p = offs_p < n_sp
+            mask_p = offs_p < p_end
             p_idx = tl.load(G_ptr + pid_g * n_sp + offs_p, mask=mask_p, other=0)
             for b in range(b0, b1):
                 do_b = dO_ptr + b * (C_out * n_sp)
@@ -229,7 +248,7 @@ if HAS_TRITON:
                 )
                 acc = tl.dot(do_tile, x_tile, acc=acc, allow_tf32=ALLOW_TF32)
 
-        out_base = dW_partial_ptr + (pid_g * SPLIT_B + pid_s) * (C_out * C_in)
+        out_base = dW_partial_ptr + pid_gsp * (C_out * C_in)
         tl.store(
             out_base + offs_o[:, None] * C_in + offs_c[None, :],
             acc,
@@ -258,11 +277,11 @@ if HAS_TRITON:
         BLOCK_P: tl.constexpr,
     ):
         """Parallel extraction of all 6 single-traces (B, 6, C_in, n^2) with coalesced stores."""
-        pid_bu = tl.program_id(0)
+        pid_p = tl.program_id(0)
+        pid_c = tl.program_id(1)
+        pid_bu = tl.program_id(2)
         pid_b = pid_bu // 6
         u = pid_bu % 6
-        pid_c = tl.program_id(1)
-        pid_p = tl.program_id(2)
 
         offs_c = pid_c * BLOCK_C + tl.arange(0, BLOCK_C)
         offs_p = pid_p * BLOCK_P + tl.arange(0, BLOCK_P)
@@ -303,9 +322,9 @@ if HAS_TRITON:
         BLOCK_P: tl.constexpr,
     ):
         """Parallel fused accumulation of 6 single-cups + 3 double-cups along contiguous n^4."""
-        pid_b = tl.program_id(0)
+        pid_p = tl.program_id(0)
         pid_o = tl.program_id(1)
-        pid_p = tl.program_id(2)
+        pid_b = tl.program_id(2)
 
         offs_o = pid_o * BLOCK_O + tl.arange(0, BLOCK_O)
         offs_p = pid_p * BLOCK_P + tl.arange(0, BLOCK_P)
@@ -415,9 +434,9 @@ if HAS_TRITON:
         wc = w_g.contiguous()
         out = torch.empty((B, C_out, n_sp), device=xc.device, dtype=xc.dtype)
         grid = lambda meta: (
-            B,
-            triton.cdiv(C_out, meta["BLOCK_O"]),
             triton.cdiv(n_sp, meta["BLOCK_P"]),
+            triton.cdiv(C_out, meta["BLOCK_O"]),
+            B,
         )
         _fpg_fwd_kernel[grid](
             xc, wc, g_tbl.contiguous(), out, B, C_in, C_out, n_sp, G, ALLOW_TF32=allow_tf32
@@ -447,9 +466,9 @@ if HAS_TRITON:
         wc = w_g.contiguous()
         dx = torch.empty((B, C_in, n_sp), device=doc.device, dtype=doc.dtype)
         grid = lambda meta: (
-            B,
-            triton.cdiv(C_in, meta["BLOCK_C"]),
             triton.cdiv(n_sp, meta["BLOCK_P"]),
+            triton.cdiv(C_in, meta["BLOCK_C"]),
+            B,
         )
         _fpg_bwd_x_kernel[grid](
             doc, wc, g_tbl_inv.contiguous(), dx, B, C_in, C_out, n_sp, G, ALLOW_TF32=allow_tf32
@@ -482,12 +501,14 @@ if HAS_TRITON:
         C_out = grad_out.shape[1]
         doc = grad_out.contiguous()
         xc = x.contiguous()
-        # Cap total G * split_b grid size so high-order groups do not over-allocate partials
-        max_splits = max(1, min(16, 256 // max(1, G)))
+        # Split across both B and n_sp so small-B / high-n_sp (e.g. O(8) 4->4) saturates SMs
+        max_splits = max(1, min(16, 384 // max(1, G)))
         split_b = min(max_splits, B)
-        dw_p = torch.empty((G, split_b, C_out, C_in), device=xc.device, dtype=torch.float32)
+        split_p = max(1, min(max_splits // split_b, n_sp // 256))
+        split_tot = split_b * split_p
+        dw_p = torch.empty((G, split_tot, C_out, C_in), device=xc.device, dtype=torch.float32)
         grid = lambda meta: (
-            G * split_b,
+            G * split_tot,
             triton.cdiv(C_out, meta["BLOCK_O"]),
             triton.cdiv(C_in, meta["BLOCK_C"]),
         )
@@ -502,6 +523,7 @@ if HAS_TRITON:
             n_sp,
             G,
             split_b,
+            split_p,
             ALLOW_TF32=allow_tf32,
         )
         return dw_p.sum(dim=1).to(w_dtype)
@@ -552,7 +574,7 @@ if HAS_TRITON:
         xc = x_flat.contiguous()
         h_r2 = torch.empty((B, 6, C_in, n2), device=xc.device, dtype=xc.dtype)
         block_c, block_p = 32, 32
-        grid = (B * 6, triton.cdiv(C_in, block_c), triton.cdiv(n2, block_p))
+        grid = (triton.cdiv(n2, block_p), triton.cdiv(C_in, block_c), B * 6)
         _trace4_r2_kernel[grid](xc, r2_tbl.contiguous(), h_r2, C_in, n, n2, n4, block_c, block_p)
         # Deterministic fp32 diagonal reduction of the first 3 single-traces -> 3 double-traces
         h_r0 = (
@@ -590,7 +612,7 @@ if HAS_TRITON:
         n3 = n2 * n
         out = base_out.clone().contiguous()
         block_o, block_p = 32, 64
-        grid = (B, triton.cdiv(C_out, block_o), triton.cdiv(n4, block_p))
+        grid = (triton.cdiv(n4, block_p), triton.cdiv(C_out, block_o), B)
         _cup_accum_44_kernel[grid](
             out,
             y_r2.contiguous(),
