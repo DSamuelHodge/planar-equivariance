@@ -204,15 +204,20 @@ if HAS_TRITON:
         BLOCK_C: tl.constexpr,
         BLOCK_P: tl.constexpr,
     ):
-        """Split-(B, P) parallel backward pass w.r.t. group weights W (accumulated in fp32)."""
-        pid_gsp = tl.program_id(0)
-        split_tot = SPLIT_B * SPLIT_P
-        pid_g = pid_gsp // split_tot
-        rem = pid_gsp % split_tot
-        pid_sb = rem // SPLIT_P
-        pid_sp = rem % SPLIT_P
-        pid_o = tl.program_id(1)
-        pid_c = tl.program_id(2)
+        """Split-(B, P) L2-resident backward pass w.r.t. group weights W (accumulated in fp32).
+
+        Grid order ``(G, O*C, SPLIT_B*SPLIT_P)`` schedules all ``G`` permutations onto the
+        same ``(b, p)`` slice concurrently so ``dO[b]`` and ``X[b]`` stay L2-resident, while
+        loading ``X`` along the contiguous ``p`` axis and register-transposing via ``tl.trans``.
+        """
+        pid_g = tl.program_id(0)
+        num_c = tl.cdiv(C_in, BLOCK_C)
+        pid_oc = tl.program_id(1)
+        pid_o = pid_oc // num_c
+        pid_c = pid_oc % num_c
+        pid_s = tl.program_id(2)
+        pid_sb = pid_s // SPLIT_P
+        pid_sp = pid_s % SPLIT_P
 
         offs_o = pid_o * BLOCK_O + tl.arange(0, BLOCK_O)
         offs_c = pid_c * BLOCK_C + tl.arange(0, BLOCK_C)
@@ -229,26 +234,26 @@ if HAS_TRITON:
 
         acc = tl.zeros((BLOCK_O, BLOCK_C), dtype=tl.float32)
 
-        for p0 in range(p_start, p_end, BLOCK_P):
-            offs_p = p0 + tl.arange(0, BLOCK_P)
-            mask_p = offs_p < p_end
-            p_idx = tl.load(G_ptr + pid_g * n_sp + offs_p, mask=mask_p, other=0)
-            for b in range(b0, b1):
-                do_b = dO_ptr + b * (C_out * n_sp)
-                x_b = X_ptr + b * (C_in * n_sp)
+        for b in range(b0, b1):
+            do_b = dO_ptr + b * (C_out * n_sp)
+            x_b = X_ptr + b * (C_in * n_sp)
+            for p0 in range(p_start, p_end, BLOCK_P):
+                offs_p = p0 + tl.arange(0, BLOCK_P)
+                mask_p = offs_p < p_end
+                p_idx = tl.load(G_ptr + pid_g * n_sp + offs_p, mask=mask_p, other=0)
                 do_tile = tl.load(
                     do_b + offs_o[:, None] * n_sp + offs_p[None, :],
                     mask=mask_o[:, None] & mask_p[None, :],
                     other=0.0,
                 )
-                x_tile = tl.load(
-                    x_b + offs_c[None, :] * n_sp + p_idx[:, None],
-                    mask=mask_p[:, None] & mask_c[None, :],
+                x_tile_t = tl.load(
+                    x_b + offs_c[:, None] * n_sp + p_idx[None, :],
+                    mask=mask_c[:, None] & mask_p[None, :],
                     other=0.0,
                 )
-                acc = tl.dot(do_tile, x_tile, acc=acc, allow_tf32=ALLOW_TF32)
+                acc = tl.dot(do_tile, tl.trans(x_tile_t), acc=acc, allow_tf32=ALLOW_TF32)
 
-        out_base = dW_partial_ptr + pid_gsp * (C_out * C_in)
+        out_base = dW_partial_ptr + (pid_g * (SPLIT_B * SPLIT_P) + pid_s) * (C_out * C_in)
         tl.store(
             out_base + offs_o[:, None] * C_in + offs_c[None, :],
             acc,
@@ -501,16 +506,16 @@ if HAS_TRITON:
         C_out = grad_out.shape[1]
         doc = grad_out.contiguous()
         xc = x.contiguous()
-        # Split across both B and n_sp so small-B / high-n_sp (e.g. O(8) 4->4) saturates SMs
-        max_splits = max(1, min(16, 384 // max(1, G)))
-        split_b = min(max_splits, B)
-        split_p = max(1, min(max_splits // split_b, n_sp // 256))
+        # Split across both B and n_sp while keeping partials compact (~<= 6 MB at G=24, C=32)
+        split_p = max(1, min(4, n_sp // 256))
+        max_sb = max(1, min(16, (1536 // max(1, G)) // split_p))
+        split_b = min(max_sb, B)
         split_tot = split_b * split_p
         dw_p = torch.empty((G, split_tot, C_out, C_in), device=xc.device, dtype=torch.float32)
         grid = lambda meta: (
-            G * split_tot,
-            triton.cdiv(C_out, meta["BLOCK_O"]),
-            triton.cdiv(C_in, meta["BLOCK_C"]),
+            G,
+            triton.cdiv(C_out, meta["BLOCK_O"]) * triton.cdiv(C_in, meta["BLOCK_C"]),
+            split_tot,
         )
         _fpg_bwd_w_split_kernel[grid](
             doc,
