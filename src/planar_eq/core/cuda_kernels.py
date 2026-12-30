@@ -1,4 +1,9 @@
-"""Optional direct-``nvcc`` CUDA C++ backend for the classical Matrix-Free Engine.
+"""[LEGACY / OPTIONAL] Direct-``nvcc`` CUDA C++ backend for ``n=3`` ``fp32`` inference.
+
+Superseded for general ``n``, training, mixed precision (``fp16``/``bf16``), and
+``torch.compile`` by :mod:`planar_eq.core.triton_kernels`. Retained only as an
+optional ``no_grad`` fast path for hardcoded ``n=3`` ``float32`` inference
+(``SO(3) 2->1``, ``O(3) 2->2``, and ``O(3) 4->4``).
 
 Compiles a tiny shared library in ~2.5s (no ``ninja`` or ``torch/extension.h`` build overhead)
 when ``nvcc`` is on ``PATH`` and inputs are CUDA ``float32`` tensors outside ``torch.compile``
