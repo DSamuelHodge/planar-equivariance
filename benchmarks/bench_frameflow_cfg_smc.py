@@ -354,7 +354,7 @@ def train_frameflow_cfg_adapter(
             first_loss = val
         last_loss = val
         if (step + 1) in (100, 200, num_steps):
-            print(f"    cfg-adapter step {step+1:3d}/{num_steps} | loss={val:.4f} (tr={float(loss_tr):.4f}, rt={float(loss_rt):.4f})", flush=True)
+            print(f"    cfg-adapter step {step+1:3d}/{num_steps} | loss={val:.4f} (tr={float(loss_tr.detach()):.4f}, rt={float(loss_rt.detach()):.4f})", flush=True)
 
     wrapped.eval()
     return first_loss, last_loss
@@ -565,7 +565,7 @@ def run_frameflow_cfg_smc(
             noise = torch.randn_like(xt)
             noise = noise - noise.mean(dim=1, keepdim=True)
             xt_next = xt + dt * drift + sigma_t * sqrt_dt * noise
-            rt_next = so3_sde_step(rt, rot_vel, dt, rot_sde_noise * math.sqrt(max(0.0, 1.0 - t_val)))
+            rt_next = so3_sde_step(rt, rot_vel, dt, rot_sde_noise, t_val)
         else:
             xt_next = xt + dt * trans_vel
             rt_next = rt @ so3_exp(dt * rot_vel)
