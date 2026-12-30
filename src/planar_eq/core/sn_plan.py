@@ -31,6 +31,110 @@ from planar_eq.core.ops import _collapse_sn_axes, _get_kronecker_delta
 from planar_eq.core.triton_kernels import can_use_triton_fpg, triton_full_perm_gather
 
 
+# ---------------------------------------------------------------------------
+# Custom op for zero-overhead sparse diagonal accumulation in S_n 3 -> 3
+# ---------------------------------------------------------------------------
+
+
+@torch.library.custom_op("planar_eq::sn3_diag_scatter_add", mutates_args=())
+def _sn3_diag_scatter_add_op(
+    base: torch.Tensor,
+    d_ij: torch.Tensor,
+    d_ik: torch.Tensor,
+    d_jk: torch.Tensor,
+    d_ijk: torch.Tensor,
+) -> torch.Tensor:
+    """Add folded 2D/1D diagonal buckets directly into `(B, C, n, n, n)` (zero zero-filled n^3 buffers)."""
+    out = base.clone()
+    out.diagonal(dim1=-3, dim2=-2).add_(d_ij.transpose(-2, -1))
+    out.diagonal(dim1=-3, dim2=-1).add_(d_ik.transpose(-2, -1))
+    out.diagonal(dim1=-2, dim2=-1).add_(d_jk)
+    out.diagonal(dim1=-3, dim2=-2).diagonal(dim1=-2, dim2=-1).add_(d_ijk)
+    return out
+
+
+@_sn3_diag_scatter_add_op.register_fake
+def _sn3_diag_scatter_add_fake(
+    base: torch.Tensor,
+    d_ij: torch.Tensor,
+    d_ik: torch.Tensor,
+    d_jk: torch.Tensor,
+    d_ijk: torch.Tensor,
+) -> torch.Tensor:
+    return torch.empty_like(base)
+
+
+def _sn3_diag_scatter_add_bwd(ctx, grad_out: torch.Tensor):
+    """Exact zero-copy diagonal-view adjoint of sparse diagonal scatter-add."""
+    g_ij = grad_out.diagonal(dim1=-3, dim2=-2).transpose(-2, -1)
+    g_ik = grad_out.diagonal(dim1=-3, dim2=-1).transpose(-2, -1)
+    g_jk = grad_out.diagonal(dim1=-2, dim2=-1)
+    g_ijk = grad_out.diagonal(dim1=-3, dim2=-2).diagonal(dim1=-2, dim2=-1)
+    return grad_out, g_ij, g_ik, g_jk, g_ijk
+
+
+_sn3_diag_scatter_add_op.register_autograd(_sn3_diag_scatter_add_bwd)
+
+
+# Canonical 21 input / output keys for S_n 3 -> 3 hierarchical tree extraction & folded expansion
+_SN3_IN_R2 = {
+    (((2,),), ((0,), (1,))): 0,
+    (((1,),), ((0,), (2,))): 1,
+    (((0,),), ((1,), (2,))): 2,
+    ((), ((0, 1), (2,))): 3,
+    ((), ((0, 2), (1,))): 4,
+    ((), ((0,), (1, 2))): 5,
+}
+_SN3_IN_R1 = {
+    (((1,), (2,)), ((0,),)): 0,
+    (((0,), (2,)), ((1,),)): 1,
+    (((0,), (1,)), ((2,),)): 2,
+    (((1, 2),), ((0,),)): 3,
+    (((0, 2),), ((1,),)): 4,
+    (((0, 1),), ((2,),)): 5,
+    (((2,),), ((0, 1),)): 6,
+    (((1,),), ((0, 2),)): 7,
+    (((0,),), ((1, 2),)): 8,
+    ((), ((0, 1, 2),)): 9,
+}
+_SN3_IN_R0 = {
+    (((0,), (1,), (2,)), ()): 0,
+    (((0, 1), (2,)), ()): 1,
+    (((0, 2), (1,)), ()): 2,
+    (((0,), (1, 2)), ()): 3,
+    (((0, 1, 2),), ()): 4,
+}
+_SN3_OUT_R2 = {
+    (((0,), (1,)), ((2,),)): 0,
+    (((0,), (2,)), ((1,),)): 1,
+    (((1,), (2,)), ((0,),)): 2,
+    (((0, 1), (2,)), ()): 3,
+    (((0, 2), (1,)), ()): 4,
+    (((0,), (1, 2)), ()): 5,
+}
+_SN3_OUT_R1 = {
+    (((0,),), ((1,), (2,))): 0,
+    (((1,),), ((0,), (2,))): 1,
+    (((2,),), ((0,), (1,))): 2,
+    (((0,),), ((1, 2),)): 3,
+    (((1,),), ((0, 2),)): 4,
+    (((2,),), ((0, 1),)): 5,
+    (((0, 1),), ((2,),)): 6,
+    (((0, 2),), ((1,),)): 7,
+    (((1, 2),), ((0,),)): 8,
+    (((0, 1, 2),), ()): 9,
+}
+_SN3_OUT_R0 = {
+    ((), ((0,), (1,), (2,))): 0,
+    ((), ((0, 1), (2,))): 1,
+    ((), ((0, 2), (1,))): 2,
+    ((), ((0,), (1, 2))): 3,
+    ((), ((0, 1, 2),)): 4,
+}
+_SN3_IN_MAPS = {2: _SN3_IN_R2, 1: _SN3_IN_R1, 0: _SN3_IN_R0}
+_SN3_OUT_MAPS = {2: _SN3_OUT_R2, 1: _SN3_OUT_R1, 0: _SN3_OUT_R0}
+
+
 @dataclass(frozen=True)
 class SnInputSpec:
     """Precomputed canonical input contraction for a unique S_n in_key."""
@@ -331,7 +435,279 @@ def build_sn_rank_batched_plan(
             )
         )
 
+    # Precompute canonical 3->3 hierarchical tree-extract & folded-expand tables (zero dict overhead in forward)
+    if in_order == 3 and out_order == 3:
+        fast_meta: Dict[int, tuple] = {}
+        ok = True
+        for p_idx, plan in enumerate(plans):
+            kind = plan[0]
+            r_d = plan[1]
+            if kind == "sn_full_perm":
+                fast_meta[3] = (p_idx,)
+            elif r_d in _SN3_IN_MAPS:
+                in_specs_p = plan[2]
+                # Reconstruct exact in_keys & out_keys for this rank group from by_rank[r_d]
+                in_keys_p: List[tuple] = []
+                out_keys_p: List[tuple] = []
+                seen_in = set()
+                seen_out = set()
+                for _, ik, ok_k, _, _ in by_rank[r_d]:
+                    if ik not in seen_in:
+                        seen_in.add(ik)
+                        in_keys_p.append(ik)
+                    if ok_k not in seen_out:
+                        seen_out.add(ok_k)
+                        out_keys_p.append(ok_k)
+                in_map = _SN3_IN_MAPS[r_d]
+                out_map = _SN3_OUT_MAPS[r_d]
+                if not all(ik in in_map for ik in in_keys_p) or not all(ok_k in out_map for ok_k in out_keys_p):
+                    ok = False
+                    break
+                in_cids = tuple(in_map[ik] for ik in in_keys_p)
+                out_cids = tuple(out_map[ok_k] for ok_k in out_keys_p)
+                # Map canonical bucket id -> local v_i index (or -1 if pruned/absent)
+                n_canon = len(out_map)
+                canon_to_v = [-1] * n_canon
+                for v_i, cid in enumerate(out_cids):
+                    canon_to_v[cid] = v_i
+                fast_meta[r_d] = (p_idx, in_cids, tuple(canon_to_v))
+            else:
+                ok = False
+                break
+        module._sn3_fast_meta = fast_meta if ok else None
+    else:
+        module._sn3_fast_meta = None
+
     return plans
+
+
+def _extract_sn3_hierarchical(x: torch.Tensor) -> Tuple[List[torch.Tensor], List[torch.Tensor], List[torch.Tensor]]:
+    """Hierarchical tree extraction of all 21 S_n 3->3 contractions (touches x^3 only 3 sums + 3 diag views)."""
+    B, C, n = x.shape[0], x.shape[1], x.shape[2]
+    n2 = n * n
+
+    # Level 1 (r=2): 3 sums + 3 zero-copy diagonal views
+    s_ij = x.sum(dim=-1)                                    # (B, C, n_i, n_j)
+    s_ik = x.sum(dim=-2)                                    # (B, C, n_i, n_k)
+    s_jk = x.sum(dim=-3)                                    # (B, C, n_j, n_k)
+    d_ij = x.diagonal(dim1=-3, dim2=-2).transpose(-2, -1)   # (B, C, n_{i=j}, n_k)
+    d_ik = x.diagonal(dim1=-3, dim2=-1).transpose(-2, -1)   # (B, C, n_{i=k}, n_j)
+    d_jk = x.diagonal(dim1=-2, dim2=-1)                     # (B, C, n_i, n_{j=k})
+
+    # Level 2 (r=1): all 10 vectors derived from Level 1 in O(n^2) (never re-scans x!)
+    s_i = s_ij.sum(dim=-1)
+    s_j = s_ij.sum(dim=-2)
+    s_k = s_ik.sum(dim=-2)
+    v_i_djk = d_jk.sum(dim=-1)
+    v_j_dik = d_ik.sum(dim=-2)
+    v_k_dij = d_ij.sum(dim=-2)
+    v_dij_sk = d_ij.sum(dim=-1)
+    v_dik_sj = d_ik.sum(dim=-1)
+    v_djk_si = d_jk.sum(dim=-2)
+    d_ijk = d_ij.diagonal(dim1=-2, dim2=-1)
+
+    # Level 3 (r=0): all 5 scalars derived from Level 2 in O(n)
+    s_all = s_i.sum(dim=-1)
+    t_dij = v_dij_sk.sum(dim=-1)
+    t_dik = v_dik_sj.sum(dim=-1)
+    t_djk = v_djk_si.sum(dim=-1)
+    t_dijk = d_ijk.sum(dim=-1)
+
+    h2 = [
+        s_ij.reshape(B, C, n2),
+        s_ik.reshape(B, C, n2),
+        s_jk.reshape(B, C, n2),
+        d_ij.reshape(B, C, n2),
+        d_ik.reshape(B, C, n2),
+        d_jk.reshape(B, C, n2),
+    ]
+    h1 = [s_i, s_j, s_k, v_i_djk, v_j_dik, v_k_dij, v_dij_sk, v_dik_sj, v_djk_si, d_ijk]
+    h0 = [t.unsqueeze(-1) for t in (s_all, t_dij, t_dik, t_djk, t_dijk)]
+    return h2, h1, h0
+
+
+def _forward_sn3_hierarchical(
+    module: nn.Module,
+    sn_plans: Sequence[tuple],
+    fast_meta: Dict[int, tuple],
+    x: torch.Tensor,
+    weight: torch.Tensor,
+    in_channels: int,
+    out_channels: int,
+    dim_n: int,
+) -> torch.Tensor:
+    """Fast S_n 3->3 execution: hierarchical tree extract + rank GEMMs + folded sparse-diag expand."""
+    B = x.shape[0]
+    n = dim_n
+    n2, n3 = n * n, n * n * n
+    out_shape = (B, out_channels, n, n, n)
+    w_base = weight if weight.dtype == x.dtype else weight.to(dtype=x.dtype)
+
+    # 1. Rank-3 pure permutations (fused Triton on CUDA)
+    if 3 in fast_meta:
+        plan3 = sn_plans[fast_meta[3][0]]
+        _, _, w_name, s_name, g_name, gi_name, perms = plan3
+        w_idx = getattr(module, w_name)
+        w_sign = getattr(module, s_name).to(dtype=x.dtype)
+        G = w_idx.shape[0]
+        W_g = w_base[w_idx] * w_sign.view(G, 1, 1)
+        if g_name is not None and can_use_triton_fpg(x):
+            base_out = triton_full_perm_gather(
+                x.reshape(B, in_channels, n3),
+                W_g,
+                getattr(module, g_name),
+                getattr(module, gi_name),
+            ).reshape(out_shape)
+        elif g_name is not None:
+            g_tbl = getattr(module, g_name)
+            Y = torch.matmul(
+                W_g.reshape(G * out_channels, in_channels),
+                x.reshape(B, in_channels, n3),
+            ).reshape(B, G, out_channels, n3)
+            idx_exp = g_tbl.view(1, G, 1, n3).expand(B, G, out_channels, n3)
+            base_out = Y.gather(-1, idx_exp).sum(dim=1).reshape(out_shape)
+        else:
+            base_out = x.new_zeros(out_shape)
+            x_flat = x.reshape(B, in_channels, n3)
+            for g_i, perm in enumerate(perms):
+                yg = torch.matmul(W_g[g_i], x_flat).reshape(out_shape)
+                base_out = base_out + yg.permute(0, 1, *(p + 2 for p in perm))
+    else:
+        base_out = x.new_zeros(out_shape)
+
+    # 2. Hierarchical 1-pass input extraction for r=2, 1, 0
+    h2_all, h1_all, h0_all = _extract_sn3_hierarchical(x)
+    h_by_rank = {2: h2_all, 1: h1_all, 0: h0_all}
+    y_by_rank: Dict[int, Tuple[torch.Tensor, Tuple[int, ...]]] = {}
+
+    # 3. Single fused BLAS GEMM per present bottleneck rank r in (0, 1, 2)
+    for r_d in (0, 1, 2):
+        if r_d not in fast_meta:
+            continue
+        p_idx, in_cids, canon_to_v = fast_meta[r_d]
+        _, _, _, _, ci_name, cs_name, us_name, cg_name, col_keys = sn_plans[p_idx]
+        cell_idx = getattr(module, ci_name)
+        cell_sign = getattr(module, cs_name).to(dtype=x.dtype)
+        u_sel = getattr(module, us_name)
+        V_r, M_in = cell_idx.shape
+        n_sp = n ** r_d
+
+        h_pool = h_by_rank[r_d]
+        H_u = torch.stack([h_pool[cid] for cid in in_cids], dim=1)  # (B, U_r, C_in, n_sp)
+        H_cols = H_u.index_select(1, u_sel)
+        if cg_name is not None:
+            cg = getattr(module, cg_name)
+            H_cols = H_cols.gather(-1, cg.view(1, M_in, 1, n_sp).expand(B, M_in, in_channels, n_sp))
+        elif r_d > 0:
+            H_cols = torch.stack(
+                [
+                    H_u[:, u_i]
+                    .reshape(B, in_channels, *(n,) * r_d)
+                    .permute(0, 1, *(p + 2 for p in pp))
+                    .reshape(B, in_channels, n_sp)
+                    for u_i, pp in col_keys
+                ],
+                dim=1,
+            )
+
+        W_mat = (
+            w_base[cell_idx] * cell_sign.view(V_r, M_in, 1, 1)
+        ).permute(0, 2, 1, 3).reshape(V_r * out_channels, M_in * in_channels)
+        Y_v = torch.matmul(
+            W_mat, H_cols.reshape(B, M_in * in_channels, n_sp)
+        ).reshape(B, V_r, out_channels, *(n,) * r_d)
+        y_by_rank[r_d] = (Y_v, canon_to_v)
+
+    def _get(r_d: int, cid: int) -> Optional[torch.Tensor]:
+        entry = y_by_rank.get(r_d)
+        if entry is None:
+            return None
+        v_i = entry[1][cid]
+        return entry[0][:, v_i] if v_i >= 0 else None
+
+    def _add_opt(acc: Optional[torch.Tensor], term: Optional[torch.Tensor]) -> Optional[torch.Tensor]:
+        if term is None:
+            return acc
+        return term if acc is None else (acc + term)
+
+    # 4. Fold all 7 dense broadcasts into at most 3 (B, C_out, n, n) matrices before touching n^3
+    b_ij = _get(2, 0)
+    y1_0 = _get(1, 0)
+    y0_0 = _get(0, 0)
+    if y1_0 is not None and y0_0 is not None:
+        b_ij = _add_opt(b_ij, (y1_0 + y0_0.unsqueeze(-1)).unsqueeze(-1))
+    elif y1_0 is not None:
+        b_ij = _add_opt(b_ij, y1_0.unsqueeze(-1))
+    elif y0_0 is not None:
+        b_ij = _add_opt(b_ij, y0_0.unsqueeze(-1).unsqueeze(-1))
+    y1_1 = _get(1, 1)
+    if y1_1 is not None:
+        b_ij = _add_opt(b_ij, y1_1.unsqueeze(-2))
+
+    b_ik = _get(2, 1)
+    y1_2 = _get(1, 2)
+    if y1_2 is not None:
+        b_ik = _add_opt(b_ik, y1_2.unsqueeze(-2))
+
+    b_jk = _get(2, 2)
+
+    dense_out = base_out
+    if b_ij is not None:
+        dense_out = dense_out + b_ij.unsqueeze(-1)
+    if b_ik is not None:
+        dense_out = dense_out + b_ik.unsqueeze(-2)
+    if b_jk is not None:
+        dense_out = dense_out + b_jk.unsqueeze(-3)
+
+    # 5. Fold all 14 sparse diagonal/delta buckets into 3 O(n^2) matrices + 1 O(n) vector
+    d_ij = _get(2, 3)
+    t = _get(1, 6)
+    if t is not None:
+        d_ij = _add_opt(d_ij, t.unsqueeze(-1))
+    t = _get(1, 5)
+    if t is not None:
+        d_ij = _add_opt(d_ij, t.unsqueeze(-2))
+    t = _get(0, 1)
+    if t is not None:
+        d_ij = _add_opt(d_ij, t.unsqueeze(-1).unsqueeze(-1))
+
+    d_ik = _get(2, 4)
+    t = _get(1, 7)
+    if t is not None:
+        d_ik = _add_opt(d_ik, t.unsqueeze(-1))
+    t = _get(1, 4)
+    if t is not None:
+        d_ik = _add_opt(d_ik, t.unsqueeze(-2))
+    t = _get(0, 2)
+    if t is not None:
+        d_ik = _add_opt(d_ik, t.unsqueeze(-1).unsqueeze(-1))
+
+    d_jk = _get(2, 5)
+    t = _get(1, 3)
+    if t is not None:
+        d_jk = _add_opt(d_jk, t.unsqueeze(-1))
+    t = _get(1, 8)
+    if t is not None:
+        d_jk = _add_opt(d_jk, t.unsqueeze(-2))
+    t = _get(0, 3)
+    if t is not None:
+        d_jk = _add_opt(d_jk, t.unsqueeze(-1).unsqueeze(-1))
+
+    d_ijk = _get(1, 9)
+    t = _get(0, 4)
+    if t is not None:
+        d_ijk = _add_opt(d_ijk, t.unsqueeze(-1))
+
+    if d_ij is None and d_ik is None and d_jk is None and d_ijk is None:
+        return dense_out
+
+    z2 = x.new_zeros((B, out_channels, n, n))
+    z1 = x.new_zeros((B, out_channels, n))
+    d_ij = z2 if d_ij is None else d_ij.expand(B, out_channels, n, n)
+    d_ik = z2 if d_ik is None else d_ik.expand(B, out_channels, n, n)
+    d_jk = z2 if d_jk is None else d_jk.expand(B, out_channels, n, n)
+    d_ijk = z1 if d_ijk is None else d_ijk.expand(B, out_channels, n)
+    return _sn3_diag_scatter_add_op(dense_out, d_ij, d_ik, d_jk, d_ijk)
 
 
 def forward_sn_rank_batched(
@@ -346,6 +722,12 @@ def forward_sn_rank_batched(
     dim_n: int,
 ) -> torch.Tensor:
     """Execute compiled S_n rank-batched groups with direct output accumulation."""
+    fast_meta = getattr(module, "_sn3_fast_meta", None)
+    if fast_meta is not None and in_order == 3 and out_order == 3:
+        return _forward_sn3_hierarchical(
+            module, sn_plans, fast_meta, x, weight, in_channels, out_channels, dim_n
+        )
+
     B = x.shape[0]
     out_shape = (B, out_channels) + (dim_n,) * out_order
     w_base = weight if weight.dtype == x.dtype else weight.to(dtype=x.dtype)
