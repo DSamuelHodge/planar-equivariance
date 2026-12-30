@@ -60,6 +60,52 @@ def exact_closed_gauss_linking(curve_a: torch.Tensor, curve_b: torch.Tensor) -> 
     return total / (4.0 * math.pi)
 
 
+def exact_closed_gauss_linking_batch(curves_a: torch.Tensor, curves_b: torch.Tensor) -> torch.Tensor:
+    """Fully vectorized batched solid-angle Gauss linking number `(K, Na, 3), (K, Nb, 3) -> (K,)`.
+
+    Runs on CPU or CUDA with zero Python loops over particles or segments.
+    """
+    a = curves_a.detach().to(dtype=torch.float64)
+    b = curves_b.detach().to(dtype=torch.float64)
+    if a.ndim != 3 or a.shape[-1] != 3 or b.ndim != 3 or b.shape[-1] != 3:
+        raise ValueError("Expected batched closed polygons of shape (K, Na, 3) and (K, Nb, 3).")
+    if a.shape[0] != b.shape[0]:
+        raise ValueError(f"Batch mismatch: {a.shape[0]} vs {b.shape[0]}.")
+    a1, a2 = a, torch.roll(a, -1, dims=1)
+    b1, b2 = b, torch.roll(b, -1, dims=1)
+    da = a2 - a1
+    db = b2 - b1
+    K, na, nb = a.shape[0], a.shape[1], b.shape[1]
+    chunk = max(1, min(na, max(1, 262144 // max(1, K * nb))))
+    total = torch.zeros(K, device=a.device, dtype=torch.float64)
+    for s0 in range(0, na, chunk):
+        s1 = min(na, s0 + chunk)
+        a1c = a1[:, s0:s1, None, :]
+        a2c = a2[:, s0:s1, None, :]
+        r1 = b1[:, None, :, :] - a1c
+        r2 = b2[:, None, :, :] - a1c
+        r3 = b2[:, None, :, :] - a2c
+        r4 = b1[:, None, :, :] - a2c
+        n1 = torch.linalg.cross(r1, r2, dim=-1)
+        n2 = torch.linalg.cross(r2, r3, dim=-1)
+        n3 = torch.linalg.cross(r3, r4, dim=-1)
+        n4 = torch.linalg.cross(r4, r1, dim=-1)
+        n1 = n1 / n1.norm(dim=-1, keepdim=True).clamp(min=1e-15)
+        n2 = n2 / n2.norm(dim=-1, keepdim=True).clamp(min=1e-15)
+        n3 = n3 / n3.norm(dim=-1, keepdim=True).clamp(min=1e-15)
+        n4 = n4 / n4.norm(dim=-1, keepdim=True).clamp(min=1e-15)
+        ang = (
+            torch.asin((n1 * n2).sum(dim=-1).clamp(-1.0, 1.0))
+            + torch.asin((n2 * n3).sum(dim=-1).clamp(-1.0, 1.0))
+            + torch.asin((n3 * n4).sum(dim=-1).clamp(-1.0, 1.0))
+            + torch.asin((n4 * n1).sum(dim=-1).clamp(-1.0, 1.0))
+        )
+        cross_ba = torch.linalg.cross(db[:, None, :, :], da[:, s0:s1, None, :], dim=-1)
+        sgn = torch.sign((cross_ba * r1).sum(dim=-1))
+        total = total + (ang * sgn).sum(dim=(-2, -1))
+    return total / (4.0 * math.pi)
+
+
 def _kauffman_bracket_jones_from_crossings(
     signs: Sequence[int],
     info: Sequence[dict[str, int]],

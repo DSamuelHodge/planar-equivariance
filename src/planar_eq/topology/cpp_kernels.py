@@ -266,6 +266,32 @@ extern "C" int32_t cpp_project_bundle_pool_f64(
     return write_pos;
 }
 
+extern "C" int32_t cpp_project_bundles_batch_f64(
+    const double* pts_batch, const double* U, const double* V, const double* D,
+    int32_t B, int32_t S, int32_t N, int32_t M, double eps,
+    int32_t* counts_out, int32_t* writhes_out,
+    int32_t* slots_out, int32_t* signs_out, int32_t max_total_crossings
+) {
+    if (B <= 0 || S < 2 || N < 2 || M <= 0) return 0;
+    const int64_t stride_b = static_cast<int64_t>(S) * N * 3;
+    int32_t write_pos = 0;
+    for (int32_t b = 0; b < B; ++b) {
+        const int32_t rem = max_total_crossings - write_pos;
+        const int32_t written = cpp_project_bundle_pool_f64(
+            pts_batch + static_cast<int64_t>(b) * stride_b,
+            U, V, D, S, N, M, eps,
+            counts_out + static_cast<int64_t>(b) * M,
+            writhes_out + static_cast<int64_t>(b) * M,
+            slots_out + write_pos,
+            signs_out + write_pos,
+            rem
+        );
+        if (written < 0) return -1;
+        write_pos += written;
+    }
+    return write_pos;
+}
+
 static inline int uf_find(int* p, int x) {
     while (p[x] != x) {
         p[x] = p[p[x]];
@@ -407,6 +433,8 @@ def load_cpp_topology_lib() -> Optional[ctypes.CDLL]:
         lib.cpp_project_bundle_braid_f64.restype = i32
         lib.cpp_project_bundle_pool_f64.argtypes = [vp, vp, vp, vp, i32, i32, i32, f64, vp, vp, vp, vp, i32]
         lib.cpp_project_bundle_pool_f64.restype = i32
+        lib.cpp_project_bundles_batch_f64.argtypes = [vp, vp, vp, vp, i32, i32, i32, i32, f64, vp, vp, vp, vp, i32]
+        lib.cpp_project_bundles_batch_f64.restype = i32
         lib.cpp_kauffman_state_sum_f64.argtypes = [vp, vp, i32, i32, i32, f64, f64, vp, vp]
         lib.cpp_kauffman_state_sum_f64.restype = None
         _CPP_LIB_CACHE[cxx] = lib

@@ -231,6 +231,160 @@ extern "C" void l_pack_mstrand_csr_i32(
         counts, offsets, slots_in, signs_in, slots_csr, signs_csr, Q, max_per_view
     );
 }
+
+// Batched multi-strand bundle braid projection kernel: one block per (bundle b, view m).
+// Matches `cpp_project_bundle_pool_f64` axis alignment, intersection signs, stable (yc) order, and swaps.
+__global__ void kauffman_bundle_pool_f64_k(
+    const double* __restrict__ bundles, const double* __restrict__ U,
+    const double* __restrict__ V, const double* __restrict__ D,
+    int32_t* __restrict__ counts, int32_t* __restrict__ writhes,
+    int32_t* __restrict__ slots_out, int32_t* __restrict__ signs_out,
+    int B, int S, int N, int M, int max_per_view, double eps
+) {
+    int bm = blockIdx.x, b = bm / M, m = bm % M;
+    if (b >= B) return;
+    int SN = S * N;
+    extern __shared__ double smem[];
+    double *sx = smem, *sy = smem + SN, *sz = smem + 2 * SN;
+
+    const double* pts = bundles + (int64_t)b * SN * 3;
+    __shared__ double s_ux, s_uy, s_uz, s_vx, s_vy, s_vz;
+    if (threadIdx.x == 0) {
+        double ax = 0.0, ay = 0.0, az = 0.0;
+        double inv_s = 1.0 / (double)S;
+        for (int s = 0; s < S; ++s) {
+            int64_t i0 = (int64_t)s * N * 3;
+            int64_t i1 = ((int64_t)s * N + (N - 1)) * 3;
+            ax += pts[i1] - pts[i0];
+            ay += pts[i1 + 1] - pts[i0 + 1];
+            az += pts[i1 + 2] - pts[i0 + 2];
+        }
+        ax *= inv_s; ay *= inv_s; az *= inv_s;
+        double ux=U[m*3], uy=U[m*3+1], uz=U[m*3+2];
+        double vx=V[m*3], vy=V[m*3+1], vz=V[m*3+2];
+        double px_ax = ax*ux + ay*uy + az*uz;
+        double py_ax = ax*vx + ay*vy + az*vz;
+        if (hypot(px_ax, py_ax) > 1e-8) {
+            double ang = atan2(px_ax, py_ax);
+            double ca = cos(ang), sa = sin(ang);
+            double nux=ca*ux-sa*vx, nuy=ca*uy-sa*vy, nuz=ca*uz-sa*vz;
+            double nvx=sa*ux+ca*vx, nvy=sa*uy+ca*vy, nvz=sa*uz+ca*vz;
+            ux=nux; uy=nuy; uz=nuz; vx=nvx; vy=nvy; vz=nvz;
+        }
+        s_ux=ux; s_uy=uy; s_uz=uz; s_vx=vx; s_vy=vy; s_vz=vz;
+    }
+    __syncthreads();
+
+    double ux=s_ux, uy=s_uy, uz=s_uz, vx=s_vx, vy=s_vy, vz=s_vz;
+    double dxv=D[m*3], dyv=D[m*3+1], dzv=D[m*3+2];
+    for (int p = threadIdx.x; p < SN; p += blockDim.x) {
+        double qx=pts[p*3], qy=pts[p*3+1], qz=pts[p*3+2];
+        sx[p] = qx*ux + qy*uy + qz*uz;
+        sy[p] = qx*vx + qy*vy + qz*vz;
+        sz[p] = qx*dxv + qy*dyv + qz*dzv;
+    }
+
+    __shared__ int ev_count, ev_overflow;
+    __shared__ double ev_yc[256];
+    __shared__ int32_t ev_a[256], ev_b[256], ev_sign[256], ev_ord[256];
+    if (threadIdx.x == 0) { ev_count = 0; ev_overflow = 0; }
+    __syncthreads();
+
+    int cap = max_per_view < 256 ? max_per_view : 256;
+    int ns = N - 1;
+    int n_pairs = S * (S - 1) / 2;
+    int tot = n_pairs * ns * ns;
+    for (int idx = threadIdx.x; idx < tot; idx += blockDim.x) {
+        int pair_id = idx / (ns * ns);
+        int rem = idx % (ns * ns);
+        int i = rem / ns, j = rem % ns;
+        // Decode upper-triangular (a, b) with 0 <= a < b < S
+        int a = 0, rem_p = pair_id;
+        while (rem_p >= (S - 1 - a)) { rem_p -= (S - 1 - a); ++a; }
+        int b_s = a + 1 + rem_p;
+        int ia = a * N + i, ib = b_s * N + j;
+        double ax0=sx[ia], ay0=sy[ia], az0=sz[ia], dax=sx[ia+1]-ax0, day=sy[ia+1]-ay0;
+        double bx0=sx[ib], by0=sy[ib], bz0=sz[ib], dbx=sx[ib+1]-bx0, dby=sy[ib+1]-by0;
+        double den = dax*dby - day*dbx;
+        if (fabs(den) < eps) continue;
+        double rx=bx0-ax0, ry=by0-ay0, id=1.0/den;
+        double t=(rx*dby-ry*dbx)*id, s=(rx*day-ry*dax)*id;
+        if (t > eps && t < 1.0 - eps && s > eps && s < 1.0 - eps) {
+            int pos = atomicAdd(&ev_count, 1);
+            if (pos < cap) {
+                double za = az0 + t*(sz[ia+1]-az0), zb = bz0 + s*(sz[ib+1]-bz0);
+                ev_yc[pos] = ay0 + t*day;
+                ev_a[pos] = a;
+                ev_b[pos] = b_s;
+                ev_sign[pos] = (den*(za-zb) > 0.0) ? 1 : -1;
+            } else {
+                ev_overflow = 1;
+            }
+        }
+    }
+    __syncthreads();
+
+    if (threadIdx.x == 0) {
+        if (ev_overflow) { counts[bm] = -1; writhes[bm] = 0; return; }
+        int nc = ev_count;
+        int32_t* s_out = slots_out + (int64_t)bm * max_per_view;
+        int32_t* sg_out = signs_out + (int64_t)bm * max_per_view;
+        for (int c = 0; c < nc; ++c) ev_ord[c] = c;
+        // Stable sort by (yc, a, b) to match CPU stable_sort
+        for (int c = 1; c < nc; ++c) {
+            int key = ev_ord[c];
+            double ky = ev_yc[key];
+            int ka = ev_a[key], kb = ev_b[key];
+            int p = c - 1;
+            while (p >= 0) {
+                int q = ev_ord[p];
+                bool gt = (ev_yc[q] > ky) || (ev_yc[q] == ky && (ev_a[q] > ka || (ev_a[q] == ka && ev_b[q] > kb)));
+                if (!gt) break;
+                ev_ord[p + 1] = q;
+                --p;
+            }
+            ev_ord[p + 1] = key;
+        }
+        int32_t order[32], pos_s[32];
+        if (S > 32) { counts[bm] = -1; writhes[bm] = 0; return; }
+        for (int k = 0; k < S; ++k) order[k] = k;
+        for (int c = 1; c < S; ++c) {
+            int key = order[c];
+            double kx = sx[key * N];
+            int p = c - 1;
+            while (p >= 0 && sx[order[p] * N] > kx) { order[p + 1] = order[p]; --p; }
+            order[p + 1] = key;
+        }
+        for (int k = 0; k < S; ++k) pos_s[order[k]] = k;
+        int32_t wsum = 0, max_slot = S - 2;
+        for (int c = 0; c < nc; ++c) {
+            int e = ev_ord[c];
+            int a = ev_a[e], b_s = ev_b[e], sgn = ev_sign[e];
+            int pa = pos_s[a], pb = pos_s[b_s];
+            int slot = pa < pb ? pa : pb;
+            if (slot > max_slot) slot = max_slot;
+            s_out[c] = slot;
+            sg_out[c] = sgn;
+            wsum += sgn;
+            order[pa] = b_s; order[pb] = a;
+            pos_s[a] = pb; pos_s[b_s] = pa;
+        }
+        counts[bm] = nc;
+        writhes[bm] = wsum;
+    }
+}
+
+extern "C" void l_kauffman_bundle_pool_f64(
+    const double* bundles, const double* U, const double* V, const double* D,
+    int32_t* counts, int32_t* writhes, int32_t* slots_out, int32_t* signs_out,
+    int B, int S, int N, int M, int max_per_view, double e, cudaStream_t st
+) {
+    if (B <= 0 || M <= 0) return;
+    kauffman_bundle_pool_f64_k<<<B * M, 128, 3 * S * N * sizeof(double), st>>>(
+        bundles, U, V, D, counts, writhes, slots_out, signs_out,
+        B, S, N, M, max_per_view, e
+    );
+}
 """
 
 _KAUFFMAN_LIB_CACHE: dict[int, Optional[ctypes.CDLL]] = {}
@@ -267,6 +421,7 @@ def load_kauffman_lib(device: torch.device) -> Optional[ctypes.CDLL]:
         lib.l_kauffman_f64.argtypes = [vp, vp, vp, vp, vp, vp, ci, ci, ci, ci, cd, vp]
         lib.l_kauffman_mstrand_f64.argtypes = [vp, vp, vp, vp, vp, vp, vp, vp, ci, ci, ci, ci, ci, ci, cd, vp]
         lib.l_pack_mstrand_csr_i32.argtypes = [vp, vp, vp, vp, vp, vp, ci, ci, vp]
+        lib.l_kauffman_bundle_pool_f64.argtypes = [vp, vp, vp, vp, vp, vp, vp, vp, ci, ci, ci, ci, ci, cd, vp]
         _KAUFFMAN_LIB_CACHE[idx] = lib
         return lib
     except Exception:

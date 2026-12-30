@@ -1,5 +1,20 @@
 """Domain-agnostic topology-conditioned flow matching and SMC steering."""
 
+from planar_eq.generative.adapter import (
+    AdapterSMCResult,
+    CoordinateFlowAdapter,
+    FlowState,
+    FrameFlowAdapter,
+    SteerableFlowAdapter,
+    SyntheticSE3BackboneAdapter,
+    project_to_so3,
+    run_steered_smc,
+    so3_exp,
+    so3_hat,
+    so3_log,
+    so3_sde_step,
+    so3_vee,
+)
 from planar_eq.generative.flow_guidance import (
     BatchedSMCSteeringResult,
     SMCSteeringResult,
@@ -13,13 +28,26 @@ from planar_eq.generative.flow_guidance import (
 )
 
 __all__ = [
+    "AdapterSMCResult",
     "BatchedSMCSteeringResult",
+    "CoordinateFlowAdapter",
+    "FlowState",
+    "FrameFlowAdapter",
     "SMCSteeringResult",
+    "SteerableFlowAdapter",
+    "SyntheticSE3BackboneAdapter",
     "TopoAdaLNConditioner",
     "TopoConditionedFlowNet",
     "flow_matching_loss",
     "make_kauffman_curve_readout",
+    "project_to_so3",
+    "run_steered_smc",
     "sample_cfg",
     "sample_smc_steered",
     "sample_smc_steered_batched",
+    "so3_exp",
+    "so3_hat",
+    "so3_log",
+    "so3_sde_step",
+    "so3_vee",
 ]

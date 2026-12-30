@@ -596,6 +596,155 @@ def encode_bundle_pool_braids(
     return out
 
 
+def encode_bundles_pool_braids_batch(
+    bundles: torch.Tensor,
+    directions: torch.Tensor,
+    eps: float = 1e-9,
+    max_crossings_per_view: int = 64,
+) -> List[List[ProjectedBraid]]:
+    """Fully batched projection of `(B, S, N, 3)` bundles across `(M, 3)` views (CUDA -> C++ -> NumPy)."""
+    if bundles.ndim != 4 or bundles.shape[-1] != 3:
+        raise ValueError(f"Expected bundles of shape (B, S, N, 3), got {tuple(bundles.shape)}.")
+    B, S, N, _ = bundles.shape
+    M = directions.shape[0]
+    if B == 0:
+        return []
+    empty = ProjectedBraid((), 0, S, 0)
+    if S < 2 or N < 2:
+        return [[empty] * M for _ in range(B)]
+
+    U, V, D = precompute_right_handed_frames(
+        directions.detach().to(device=bundles.device, dtype=torch.float64)
+    )
+
+    # Fast native CUDA batched bundle kernel (auto-upcasts float32 -> float64, CSR D2H transfer)
+    if (
+        bundles.is_cuda
+        and bundles.dtype in (torch.float32, torch.float64)
+        and S <= 32
+        and S * N <= 512
+        and max_crossings_per_view <= 256
+        and not (hasattr(torch, "compiler") and torch.compiler.is_compiling())
+    ):
+        lib = load_kauffman_lib(bundles.device)
+        if lib is not None:
+            Q = B * M
+            b_c = bundles.detach().to(dtype=torch.float64).contiguous()
+            Uc, Vc, Dc = U.contiguous(), V.contiguous(), D.contiguous()
+            st = ctypes.c_void_p(torch.cuda.current_stream(bundles.device).cuda_stream)
+            cap = int(max_crossings_per_view)
+            counts = torch.empty((Q,), device=bundles.device, dtype=torch.int32)
+            writhes = torch.empty((Q,), device=bundles.device, dtype=torch.int32)
+            while True:
+                slots_t = torch.empty((Q, cap), device=bundles.device, dtype=torch.int32)
+                signs_t = torch.empty((Q, cap), device=bundles.device, dtype=torch.int32)
+                lib.l_kauffman_bundle_pool_f64(
+                    b_c.data_ptr(), Uc.data_ptr(), Vc.data_ptr(), Dc.data_ptr(),
+                    counts.data_ptr(), writhes.data_ptr(), slots_t.data_ptr(), signs_t.data_ptr(),
+                    B, S, N, M, cap, float(eps), st,
+                )
+                offsets = torch.empty((Q + 1,), device=bundles.device, dtype=torch.int32)
+                offsets[0] = 0
+                torch.cumsum(counts.clamp_min(0), dim=0, out=offsets[1:])
+                meta = torch.stack([counts, writhes, offsets[1:]], dim=0).cpu().tolist()
+                cl, wl, ends = meta[0], meta[1], meta[2]
+                if all(c >= 0 for c in cl):
+                    total = ends[-1] if ends else 0
+                    if total == 0:
+                        return [[empty] * M for _ in range(B)]
+                    slots_csr = torch.empty((total,), device=bundles.device, dtype=torch.int32)
+                    signs_csr = torch.empty((total,), device=bundles.device, dtype=torch.int32)
+                    lib.l_pack_mstrand_csr_i32(
+                        counts.data_ptr(), offsets.data_ptr(),
+                        slots_t.data_ptr(), signs_t.data_ptr(),
+                        slots_csr.data_ptr(), signs_csr.data_ptr(),
+                        Q, cap, st,
+                    )
+                    csr_host = torch.stack([slots_csr, signs_csr], dim=0).cpu().numpy()
+                    sl = csr_host[0].tolist()
+                    sg = csr_host[1].tolist()
+                    res: List[List[ProjectedBraid]] = []
+                    pos = 0
+                    for b in range(B):
+                        row: List[ProjectedBraid] = []
+                        base = b * M
+                        for m in range(M):
+                            bm = base + m
+                            nc = cl[bm]
+                            if nc == 0:
+                                row.append(empty)
+                            else:
+                                nxt = pos + nc
+                                row.append(
+                                    ProjectedBraid(
+                                        crossings=tuple(zip(sl[pos:nxt], sg[pos:nxt])),
+                                        writhe=wl[bm],
+                                        num_strands=S,
+                                        num_crossings=nc,
+                                    )
+                                )
+                                pos = nxt
+                        res.append(row)
+                    return res
+                if cap >= 256:
+                    break
+                cap = min(256, cap * 2)
+
+    # Single batched C++ -O3 call across all (B, M) bundles x views
+    cpp_lib = load_cpp_topology_lib()
+    if cpp_lib is not None:
+        pts_c = np.ascontiguousarray(
+            bundles.detach().to(dtype=torch.float64, device="cpu").numpy(), dtype=np.float64
+        )
+        U_np = np.ascontiguousarray(U.cpu().numpy(), dtype=np.float64)
+        V_np = np.ascontiguousarray(V.cpu().numpy(), dtype=np.float64)
+        D_np = np.ascontiguousarray(D.cpu().numpy(), dtype=np.float64)
+        Q = B * M
+        counts = np.empty(Q, dtype=np.int32)
+        writhes = np.empty(Q, dtype=np.int32)
+        max_tot = max(64, Q * S * N)
+        for _ in range(3):
+            slots_buf = np.empty(max_tot, dtype=np.int32)
+            signs_buf = np.empty(max_tot, dtype=np.int32)
+            written = cpp_lib.cpp_project_bundles_batch_f64(
+                pts_c.ctypes.data, U_np.ctypes.data, V_np.ctypes.data, D_np.ctypes.data,
+                int(B), int(S), int(N), int(M), float(eps),
+                counts.ctypes.data, writhes.ctypes.data,
+                slots_buf.ctypes.data, signs_buf.ctypes.data, int(max_tot),
+            )
+            if written >= 0:
+                cl = counts.tolist()
+                wl = writhes.tolist()
+                sl = slots_buf[:written].tolist()
+                sg = signs_buf[:written].tolist()
+                res_cpp: List[List[ProjectedBraid]] = []
+                pos = 0
+                for b in range(B):
+                    row_c: List[ProjectedBraid] = []
+                    base = b * M
+                    for m in range(M):
+                        bm = base + m
+                        nc = cl[bm]
+                        if nc == 0:
+                            row_c.append(empty)
+                        else:
+                            nxt = pos + nc
+                            row_c.append(
+                                ProjectedBraid(
+                                    crossings=tuple(zip(sl[pos:nxt], sg[pos:nxt])),
+                                    writhe=wl[bm],
+                                    num_strands=S,
+                                    num_crossings=nc,
+                                )
+                            )
+                            pos = nxt
+                    res_cpp.append(row_c)
+                return res_cpp
+            max_tot *= 4
+
+    return [encode_bundle_pool_braids(bundles[b], directions, eps=eps) for b in range(B)]
+
+
 def encode_curves_2strand_writhe_batch(
     curves: torch.Tensor,
     directions: torch.Tensor,
