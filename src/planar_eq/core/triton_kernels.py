@@ -60,20 +60,6 @@ if HAS_TRITON:
         triton.Config({"BLOCK_O": 64, "BLOCK_C": 64, "BLOCK_P": 32}, num_warps=8),
     ]
 
-    _TRACE4_CONFIGS = [
-        triton.Config({"BLOCK_C": 16, "BLOCK_P": 64}, num_warps=4),
-        triton.Config({"BLOCK_C": 32, "BLOCK_P": 32}, num_warps=4),
-        triton.Config({"BLOCK_C": 32, "BLOCK_P": 64}, num_warps=4),
-        triton.Config({"BLOCK_C": 64, "BLOCK_P": 32}, num_warps=4),
-    ]
-
-    _CUP44_CONFIGS = [
-        triton.Config({"BLOCK_O": 16, "BLOCK_P": 64}, num_warps=4),
-        triton.Config({"BLOCK_O": 32, "BLOCK_P": 32}, num_warps=4),
-        triton.Config({"BLOCK_O": 32, "BLOCK_P": 64}, num_warps=4),
-        triton.Config({"BLOCK_O": 64, "BLOCK_P": 32}, num_warps=4),
-    ]
-
     # ------------------------------------------------------------------
     # 1. Fused full_perm_gather kernels (forward, bwd_x, split-B bwd_w)
     # ------------------------------------------------------------------
@@ -255,9 +241,10 @@ if HAS_TRITON:
     #      Trace_4^* = Cup_4,   Cup_4^* = Trace_4
     #    Parallelized along the contiguous spatial axis (n^2 / n^4) for
     #    coalesced global memory traffic across n = 3..16.
+    #    Direct-launched (no @triton.autotune) to avoid Python dispatch
+    #    overhead dominating these sub-0.05 ms memory-bound micro-kernels.
     # ------------------------------------------------------------------
 
-    @triton.autotune(configs=_TRACE4_CONFIGS, key=["C_in", "n2"])
     @triton.jit
     def _trace4_r2_kernel(
         X_ptr,
@@ -302,7 +289,6 @@ if HAS_TRITON:
             mask=mask_cp,
         )
 
-    @triton.autotune(configs=_CUP44_CONFIGS, key=["C_out", "n4"], restore_value=["Out_ptr"])
     @triton.jit
     def _cup_accum_44_kernel(
         Out_ptr,
@@ -565,12 +551,9 @@ if HAS_TRITON:
         n2 = n * n
         xc = x_flat.contiguous()
         h_r2 = torch.empty((B, 6, C_in, n2), device=xc.device, dtype=xc.dtype)
-        grid = lambda meta: (
-            B * 6,
-            triton.cdiv(C_in, meta["BLOCK_C"]),
-            triton.cdiv(n2, meta["BLOCK_P"]),
-        )
-        _trace4_r2_kernel[grid](xc, r2_tbl.contiguous(), h_r2, C_in, n, n2, n4)
+        block_c, block_p = 32, 32
+        grid = (B * 6, triton.cdiv(C_in, block_c), triton.cdiv(n2, block_p))
+        _trace4_r2_kernel[grid](xc, r2_tbl.contiguous(), h_r2, C_in, n, n2, n4, block_c, block_p)
         # Deterministic fp32 diagonal reduction of the first 3 single-traces -> 3 double-traces
         h_r0 = (
             h_r2[:, :3]
@@ -606,11 +589,8 @@ if HAS_TRITON:
         n2 = n * n
         n3 = n2 * n
         out = base_out.clone().contiguous()
-        grid = lambda meta: (
-            B,
-            triton.cdiv(C_out, meta["BLOCK_O"]),
-            triton.cdiv(n4, meta["BLOCK_P"]),
-        )
+        block_o, block_p = 32, 64
+        grid = (B, triton.cdiv(C_out, block_o), triton.cdiv(n4, block_p))
         _cup_accum_44_kernel[grid](
             out,
             y_r2.contiguous(),
@@ -620,6 +600,8 @@ if HAS_TRITON:
             n2,
             n3,
             n4,
+            block_o,
+            block_p,
         )
         return out
 
