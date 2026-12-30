@@ -49,7 +49,7 @@ from planar_eq.domains.bio.fibrils import (
     extract_se3_protofilament_features,
     parse_pdb_ca_chains,
 )
-from planar_eq.topology.kauffman import compile_braid_batch, encode_bundle_pool_braids, fibonacci_sphere
+from planar_eq.topology import compile_braid_batch, encode_bundle_pool_braids, fibonacci_sphere
 
 ALL_FAMILIES = ["alpha_syn", "tau", "abeta", "tdp43", "iapp"]
 PILOT_FAMILIES = ["alpha_syn", "tau", "abeta"]

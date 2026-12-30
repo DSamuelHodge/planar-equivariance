@@ -26,7 +26,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from planar_eq.topology.kauffman import (
+from planar_eq.topology import (
     KauffmanBraidReadout,
     encode_curve_pool_braids,
     precompute_right_handed_frames,

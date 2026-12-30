@@ -451,7 +451,7 @@ def compute_lasso_topo_features(
 
     # 2-component topological braid view: ring + tail projected as a 2-strand bundle
     # (purely topological crossing/Jones readout, zero oracle labels!)
-    from planar_eq.topology.kauffman import encode_bundle_pool_braids
+    from planar_eq.topology import encode_bundle_pool_braids
 
     c64 = coords.detach().to(device="cpu", dtype=torch.float64)
     # Resample ring (closed 13 pts) and tail (16 pts) to equal length 16 for bundle projection
