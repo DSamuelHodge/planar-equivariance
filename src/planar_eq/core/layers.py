@@ -29,6 +29,9 @@ from planar_eq.core.triton_kernels import (
     triton_cross_2_1,
     triton_cup_accum_44,
     triton_full_perm_gather,
+    triton_full_perm_gather_rank4,
+    triton_o_2_4,
+    triton_o_4_2,
     triton_trace4_all,
 )
 
@@ -108,6 +111,8 @@ class MatrixFreePlanarLinear(nn.Module):
             ([], []) if self._fast_plan is not None else self._build_rank_batched_plan(self.basis)
         )
         self._fused_44_plan = self._build_fused_44_plan()
+        self._fused_42_plan = self._build_fused_42_plan()
+        self._fused_24_plan = self._build_fused_24_plan()
 
         # Register static index buffers for Levi-Civita fast paths (zero slice/stack backward bloat)
         if self._fast_plan is not None:
@@ -317,7 +322,7 @@ class MatrixFreePlanarLinear(nn.Module):
           - For `r == out_order` (`num_top_pairs == 0`, e.g. `24` `r=4` perms on `4->4`), uses
             ONE fused `matmul` + ONE static `gather` + `sum` (3 CUDA kernels for all 24 diagrams).
         """
-        use_cse = (len(basis) >= 20) if self.use_bottleneck_cse == "auto" else bool(self.use_bottleneck_cse)
+        use_cse = (len(basis) >= 3) if self.use_bottleneck_cse == "auto" else bool(self.use_bottleneck_cse)
         if not use_cse or self.group not in ("on", "son", "spn") or len(basis) == 0:
             return [], list(range(len(basis)))
 
@@ -402,7 +407,49 @@ class MatrixFreePlanarLinear(nn.Module):
                     in_specs.append((in_perm, in_perm == tuple(range(2, 2 + k))))
 
             # Special fast path when r_d == l (no output cups, e.g. 24 r=4 perms on 4->4):
-            # ONE fused GEMM on raw x -> (B, G, C_out, n^l) + ONE static gather + sum!
+            # - For l == 4 (arbitrary n, zero n^4 index table cap!): use compact (G, 4) stride tables
+            #   for Triton + optional g_tbl for n == 3 legacy CUDA C++ hybrid inference.
+            # - For l != 4 and n_sp <= 4096: use static (G, n^l) gather table.
+            if r_d == l and c_d == 0 and l == 4:
+                G = len(items)
+                w_idx = torch.tensor([it[0] for it in items], dtype=torch.long)
+                w_sign = torch.tensor([it[7] for it in items], dtype=torch.float32)
+                perms_4 = tuple(it[4] for it in items)
+                pows = (n ** 3, n ** 2, n, 1)
+                s_fwd_rows = []
+                s_inv_rows = []
+                for perm in perms_4:
+                    # base_grid.permute(*perm)[a0,a1,a2,a3] = sum_d a_d * n^(3 - perm[d])
+                    s_fwd_rows.append([pows[perm[d]] for d in range(4)])
+                    inv_perm = [0, 0, 0, 0]
+                    for d, p_val in enumerate(perm):
+                        inv_perm[p_val] = d
+                    s_inv_rows.append([pows[inv_perm[d]] for d in range(4)])
+                s_fwd = torch.tensor(s_fwd_rows, dtype=torch.int32)
+                s_inv = torch.tensor(s_inv_rows, dtype=torch.int32)
+
+                w_name = f"_rb_widx_{buf_id}"
+                s_name = f"_rb_wsgn_{buf_id}"
+                sf_name = f"_rb_sfwd_{buf_id}"
+                si_name = f"_rb_sinv_{buf_id}"
+                g_name = None
+                gi_name = None
+                if n_sp <= 4096:
+                    base_grid = torch.arange(n_sp, dtype=torch.long).reshape((n,) * 4)
+                    gather_tbl = torch.stack([base_grid.permute(*perm).reshape(-1) for perm in perms_4], dim=0)
+                    gather_inv = torch.argsort(gather_tbl, dim=-1).contiguous()
+                    g_name = f"_rb_gath_{buf_id}"
+                    gi_name = f"_rb_ginv_{buf_id}"
+                    self.register_buffer(g_name, gather_tbl, persistent=False)
+                    self.register_buffer(gi_name, gather_inv, persistent=False)
+                buf_id += 1
+                self.register_buffer(w_name, w_idx, persistent=False)
+                self.register_buffer(s_name, w_sign, persistent=False)
+                self.register_buffer(sf_name, s_fwd, persistent=False)
+                self.register_buffer(si_name, s_inv, persistent=False)
+                plans.append(("full_perm_gather_4", r_d, c_d, w_name, s_name, sf_name, si_name, g_name, gi_name, perms_4))
+                continue
+
             if r_d == l and c_d == 0 and n_sp <= 4096:
                 G = len(items)
                 w_idx = torch.tensor([it[0] for it in items], dtype=torch.long)
@@ -441,7 +488,7 @@ class MatrixFreePlanarLinear(nn.Module):
                 if ok not in out_to_v:
                     out_to_v[ok] = len(out_keys)
                     out_keys.append(ok)
-                    out_meta.append((ok[0], it[5], it[6]))  # (num_top, post_perm, post_is_id)
+                    out_meta.append((ok[0], it[5], it[6], ok[1]))  # (num_top, post_perm, post_is_id, cup_pairs)
 
             V_r = len(out_keys)
             M_in = len(col_keys)
@@ -480,60 +527,28 @@ class MatrixFreePlanarLinear(nn.Module):
         return plans, fallback
 
     def _build_fused_44_plan(self):
-        """Prepare static index/order buffers for fused Triton O(n) 4->4 (trace4 <-> cup4)."""
+        """Prepare O(1)-memory index/order buffers for fused Triton O(n) 4->4 (arbitrary n)."""
         if (
             self.group != "on"
             or self.in_order != 4
             or self.out_order != 4
             or self._fallback_indices
             or len(self._rank_plans) != 3
-            or (self.dim_n ** 4) > 4096
         ):
             return None
         p0, p1, p2 = self._rank_plans
-        if p0[0] != "rank_gemm" or p0[1] != 0 or p1[0] != "rank_gemm" or p1[1] != 2 or p2[0] != "full_perm_gather":
+        if p0[0] != "rank_gemm" or p0[1] != 0 or p1[0] != "rank_gemm" or p1[1] != 2 or p2[0] != "full_perm_gather_4":
             return None
         if len(p0[3]) != 3 or len(p1[3]) != 6 or len(p0[4]) != 3 or len(p1[4]) != 6:
             return None
 
-        n = self.dim_n
-        idx = torch.arange(n ** 4, dtype=torch.long).reshape(n, n, n, n)
-        pairs = [(0, 1), (0, 2), (0, 3), (1, 2), (1, 3), (2, 3)]
-        r2_idx = []
-        for a, b in pairs:
-            free = [i for i in range(4) if i not in (a, b)]
-            t = idx.permute(free[0], free[1], a, b).diagonal(dim1=-2, dim2=-1)
-            r2_idx.append(t.reshape(n * n, n))
-        r2_tbl = torch.stack(r2_idx, dim=0).contiguous()
-
-        eye = torch.eye(n)
-        r0_map = []
-        for num_top, post_perm, post_is_id in p0[4]:
-            ym = torch.ones((1, 1))
-            for _ in range(num_top):
-                ym = ym.unsqueeze(-1).unsqueeze(-1) * eye
-            if not post_is_id:
-                ym = ym.permute(0, 1, *post_perm)
-            ym = ym[0, 0]
-            if ym[0, 0, 1, 1] > 0.5:
-                r0_map.append(0)
-            elif ym[0, 1, 0, 1] > 0.5:
-                r0_map.append(1)
-            else:
-                r0_map.append(2)
-
-        pair_map = {(0, 1): 0, (0, 2): 1, (0, 3): 2, (1, 2): 3, (1, 3): 4, (2, 3): 5}
-        r2_map = []
-        for _, post_perm, post_is_id in p1[4]:
-            ym = torch.zeros((1, 1, n, n))
-            ym[0, 0, 1, 2] = 1.0
-            ym = ym.unsqueeze(-1).unsqueeze(-1) * eye
-            if not post_is_id:
-                ym = ym.permute(0, 1, *post_perm)
-            nz = ym[0, 0].nonzero()[0].tolist()
-            r2_map.append(pair_map[tuple(sorted(a for a in range(4) if nz[a] == 0))])
-
         dtag_map = {((0, 1), (2, 3)): 0, ((0, 2), (1, 3)): 1, ((0, 3), (1, 2)): 2}
+        pair_map = {(0, 1): 0, (0, 2): 1, (0, 3): 2, (1, 2): 3, (1, 3): 4, (2, 3): 5}
+
+        # O(1) zero-allocation canonical mapping directly from out_cup_pairs
+        r0_map = [dtag_map[cup_pairs] for _, _, _, cup_pairs in p0[4]]
+        r2_map = [pair_map[cup_pairs[0]] for _, _, _, cup_pairs in p1[4]]
+
         tperm0 = torch.tensor(
             [
                 dtag_map[tuple(sorted([tuple(sorted(p - 2 for p in ip[0:2])), tuple(sorted(p - 2 for p in ip[2:4]))]))]
@@ -546,12 +561,171 @@ class MatrixFreePlanarLinear(nn.Module):
             dtype=torch.long,
         )
 
-        self.register_buffer("_f44_r2_tbl", r2_tbl, persistent=False)
         self.register_buffer("_f44_ord0", torch.argsort(torch.tensor(r0_map, dtype=torch.long)), persistent=False)
         self.register_buffer("_f44_ord2", torch.argsort(torch.tensor(r2_map, dtype=torch.long)), persistent=False)
         self.register_buffer("_f44_us0", tperm0[getattr(self, p0[7])], persistent=False)
         self.register_buffer("_f44_us1", tperm2[getattr(self, p1[7])], persistent=False)
         return (p0, p1, p2)
+
+    def _build_fused_42_plan(self):
+        """Prepare static index/sign buffers for fused Triton O(n)/SO(n) 4->2 (full or pruned)."""
+        if (
+            self.group not in ("on", "son")
+            or self.in_order != 4
+            or self.out_order != 2
+            or len(self.basis) == 0
+        ):
+            return None
+        pair_map = {(0, 1): 0, (0, 2): 1, (0, 3): 2, (1, 2): 3, (1, 3): 4, (2, 3): 5}
+        dtag_map = {((0, 1), (2, 3)): 0, ((0, 2), (1, 3)): 1, ((0, 3), (1, 2)): 2}
+        idx_id = [0] * 6
+        sgn_id = [0.0] * 6
+        idx_tr = [0] * 6
+        sgn_tr = [0.0] * 6
+        idx_r0 = [0] * 3
+        sgn_r0 = [0.0] * 3
+        seen_id = [False] * 6
+        seen_tr = [False] * 6
+        seen_r0 = [False] * 3
+
+        for idx, fac in enumerate(self.basis):
+            p = fac.planar
+            if p.free_bottom_count > 0 or p.free_top_count > 0:
+                return None
+            sigma_in = fac.sigma_in if fac.sigma_in else tuple(range(4))
+            sigma_out = fac.sigma_out if fac.sigma_out else tuple(range(2))
+            if p.num_bottom_pairs == 1 and p.num_top_pairs == 0:
+                raw_through = sigma_in[:2]
+                canon_through = tuple(sorted(raw_through))
+                pair = (min(sigma_in[2], sigma_in[3]), max(sigma_in[2], sigma_in[3]))
+                u = pair_map[pair]
+                out_axes = (raw_through[sigma_out[0]], raw_through[sigma_out[1]])
+                if out_axes == canon_through:
+                    if seen_id[u]:
+                        return None
+                    seen_id[u] = True
+                    idx_id[u] = idx
+                    sgn_id[u] = float(p.sign)
+                else:
+                    if seen_tr[u]:
+                        return None
+                    seen_tr[u] = True
+                    idx_tr[u] = idx
+                    sgn_tr[u] = float(p.sign)
+            elif p.num_bottom_pairs == 2 and p.num_top_pairs == 1:
+                p1 = (min(sigma_in[0], sigma_in[1]), max(sigma_in[0], sigma_in[1]))
+                p2 = (min(sigma_in[2], sigma_in[3]), max(sigma_in[2], sigma_in[3]))
+                d = dtag_map[tuple(sorted((p1, p2)))]
+                if seen_r0[d]:
+                    return None
+                seen_r0[d] = True
+                idx_r0[d] = idx
+                sgn_r0[d] = float(p.sign)
+            else:
+                return None
+
+        all_ones = all(s == 1.0 for s in sgn_id + sgn_tr + sgn_r0)
+        self.register_buffer("_f42_idx_all", torch.tensor(idx_id + idx_tr + idx_r0, dtype=torch.long), persistent=False)
+        self.register_buffer("_f42_sgn_all", torch.tensor(sgn_id + sgn_tr + sgn_r0, dtype=torch.float32), persistent=False)
+        return ("fused_42", all_ones)
+
+    def _build_fused_24_plan(self):
+        """Prepare static index/sign buffers for fused Triton O(n)/SO(n) 2->4 (exact adjoint of 4->2)."""
+        if (
+            self.group not in ("on", "son")
+            or self.in_order != 2
+            or self.out_order != 4
+            or len(self.basis) == 0
+        ):
+            return None
+        pair_map = {(0, 1): 0, (0, 2): 1, (0, 3): 2, (1, 2): 3, (1, 3): 4, (2, 3): 5}
+        dtag_map = {((0, 1), (2, 3)): 0, ((0, 2), (1, 3)): 1, ((0, 3), (1, 2)): 2}
+        idx_id = [0] * 6
+        sgn_id = [0.0] * 6
+        idx_tr = [0] * 6
+        sgn_tr = [0.0] * 6
+        idx_r0 = [0] * 3
+        sgn_r0 = [0.0] * 3
+        seen_id = [False] * 6
+        seen_tr = [False] * 6
+        seen_r0 = [False] * 3
+
+        for idx, fac in enumerate(self.basis):
+            p = fac.planar
+            if p.free_bottom_count > 0 or p.free_top_count > 0:
+                return None
+            sigma_in = fac.sigma_in if fac.sigma_in else tuple(range(2))
+            sigma_out = fac.sigma_out if fac.sigma_out else tuple(range(4))
+            if p.num_bottom_pairs == 0 and p.num_top_pairs == 1:
+                pa = sigma_out.index(0)
+                pb = sigma_out.index(1)
+                pair = (min(pa, pb), max(pa, pb))
+                u = pair_map[pair]
+                free_out = [pos for pos in range(4) if pos not in pair]
+                in_0 = sigma_in[sigma_out[free_out[0]] - 2]
+                in_1 = sigma_in[sigma_out[free_out[1]] - 2]
+                if (in_0, in_1) == (0, 1):
+                    if seen_id[u]:
+                        return None
+                    seen_id[u] = True
+                    idx_id[u] = idx
+                    sgn_id[u] = float(p.sign)
+                else:
+                    if seen_tr[u]:
+                        return None
+                    seen_tr[u] = True
+                    idx_tr[u] = idx
+                    sgn_tr[u] = float(p.sign)
+            elif p.num_bottom_pairs == 1 and p.num_top_pairs == 2:
+                pa0, pb0 = sigma_out.index(0), sigma_out.index(1)
+                pa1, pb1 = sigma_out.index(2), sigma_out.index(3)
+                p1 = (min(pa0, pb0), max(pa0, pb0))
+                p2 = (min(pa1, pb1), max(pa1, pb1))
+                d = dtag_map[tuple(sorted((p1, p2)))]
+                if seen_r0[d]:
+                    return None
+                seen_r0[d] = True
+                idx_r0[d] = idx
+                sgn_r0[d] = float(p.sign)
+            else:
+                return None
+
+        all_ones = all(s == 1.0 for s in sgn_id + sgn_tr + sgn_r0)
+        self.register_buffer("_f24_idx_id", torch.tensor(idx_id, dtype=torch.long), persistent=False)
+        self.register_buffer("_f24_sgn_id", torch.tensor(sgn_id, dtype=torch.float32), persistent=False)
+        self.register_buffer("_f24_idx_tr", torch.tensor(idx_tr, dtype=torch.long), persistent=False)
+        self.register_buffer("_f24_sgn_tr", torch.tensor(sgn_tr, dtype=torch.float32), persistent=False)
+        self.register_buffer("_f24_idx_r0", torch.tensor(idx_r0, dtype=torch.long), persistent=False)
+        self.register_buffer("_f24_sgn_r0", torch.tensor(sgn_r0, dtype=torch.float32), persistent=False)
+        return ("fused_24", all_ones)
+
+    def _forward_fused_42_accel(self, x: torch.Tensor) -> torch.Tensor:
+        _, all_ones = self._fused_42_plan
+        B, C_in = x.shape[0], self.in_channels
+        n = self.dim_n
+        xf = x.reshape(B, C_in, n ** 4)
+        w = self.weight if self.weight.dtype == x.dtype else self.weight.to(dtype=x.dtype)
+        w_all = w.index_select(0, self._f42_idx_all)
+        if not all_ones:
+            w_all = w_all * self._f42_sgn_all.to(dtype=x.dtype).view(15, 1, 1)
+        w_id, w_tr, w_r0 = w_all.split((6, 6, 3), dim=0)
+        return triton_o_4_2(xf, w_id, w_tr, w_r0, n).reshape(B, self.out_channels, n, n)
+
+    def _forward_fused_24_accel(self, x: torch.Tensor) -> torch.Tensor:
+        _, all_ones = self._fused_24_plan
+        B, C_in = x.shape[0], self.in_channels
+        n = self.dim_n
+        xf = x.reshape(B, C_in, n * n)
+        w = self.weight if self.weight.dtype == x.dtype else self.weight.to(dtype=x.dtype)
+        if all_ones:
+            w_id_t = w[self._f24_idx_id].transpose(-2, -1)
+            w_tr_t = w[self._f24_idx_tr].transpose(-2, -1)
+            w_r0_t = w[self._f24_idx_r0].transpose(-2, -1)
+        else:
+            w_id_t = (w[self._f24_idx_id] * self._f24_sgn_id.to(dtype=x.dtype).view(6, 1, 1)).transpose(-2, -1)
+            w_tr_t = (w[self._f24_idx_tr] * self._f24_sgn_tr.to(dtype=x.dtype).view(6, 1, 1)).transpose(-2, -1)
+            w_r0_t = (w[self._f24_idx_r0] * self._f24_sgn_r0.to(dtype=x.dtype).view(3, 1, 1)).transpose(-2, -1)
+        return triton_o_2_4(xf, w_id_t, w_tr_t, w_r0_t, n).reshape(B, self.out_channels, n, n, n, n)
 
     def _forward_fused_44_accel(self, x: torch.Tensor) -> torch.Tensor:
         p0, p1, p2 = self._fused_44_plan
@@ -560,55 +734,76 @@ class MatrixFreePlanarLinear(nn.Module):
         n2, n4 = n * n, n ** 4
         xf = x.reshape(B, C_in, n4)
 
-        _, _, _, w_name, s_name, g_name, gi_name = p2
+        _, _, _, w_name, s_name, sf_name, si_name, g_name, gi_name, _ = p2
         w_idx = getattr(self, w_name)
         w_sgn = getattr(self, s_name).to(dtype=x.dtype)
-        W_g = self.weight[w_idx] * w_sgn.view(-1, 1, 1)
-        g_tbl = getattr(self, g_name)
+        w_base = self.weight if self.weight.dtype == x.dtype else self.weight.to(dtype=x.dtype)
+        W_g = w_base[w_idx] * w_sgn.view(-1, 1, 1)
 
         ci0, cs0 = getattr(self, p0[5]), getattr(self, p0[6]).to(dtype=x.dtype)
         V0, M0 = ci0.shape
         W0 = (
-            (self.weight[ci0] * cs0.view(V0, M0, 1, 1))
+            (w_base[ci0] * cs0.view(V0, M0, 1, 1))
             .permute(0, 2, 1, 3)
             .reshape(V0, C_out, M0 * C_in)[self._f44_ord0]
             .reshape(V0 * C_out, M0 * C_in)
         )
-        ci1, cs1, cg1 = getattr(self, p1[5]), getattr(self, p1[6]).to(dtype=x.dtype), getattr(self, p1[8])
+        ci1, cs1 = getattr(self, p1[5]), getattr(self, p1[6]).to(dtype=x.dtype)
+        cg1 = getattr(self, p1[8]) if p1[8] is not None else None
         V2, M2 = ci1.shape
         W2 = (
-            (self.weight[ci1] * cs1.view(V2, M2, 1, 1))
+            (w_base[ci1] * cs1.view(V2, M2, 1, 1))
             .permute(0, 2, 1, 3)
             .reshape(V2, C_out, M2 * C_in)[self._f44_ord2]
             .reshape(V2 * C_out, M2 * C_in)
         )
 
-        # Inference fast path: CUDA C++ + cuBLAS Hybrid (9.8x vs naive, 1.7x vs CSE eager, 26.3x less VRAM)
-        if not torch.is_grad_enabled() and n == 3 and can_use_cuda_ext(x):
+        # Inference fast path: CUDA C++ + cuBLAS Hybrid (legacy n == 3 no_grad path)
+        if not torch.is_grad_enabled() and n == 3 and g_name is not None and can_use_cuda_ext(x):
+            g_tbl = getattr(self, g_name)
             return cuda_o3_44_hybrid_fwd(
                 xf, W_g, g_tbl, W0, self._f44_us0, W2, self._f44_us1, cg1, V0, M0, V2, M2
             )
 
-        # Training path: Triton FPG + exact adjoint trace4/cup4 (CUDA C++ if n==3 & nvcc, else Triton)
-        base_out = triton_full_perm_gather(xf, W_g, g_tbl, getattr(self, gi_name))
-        use_cu4 = (n == 3) and can_use_cuda_ext(x)
-        if use_cu4:
-            h_r2, h_r0 = cuda_trace4_n3(xf, g_tbl)
+        # Training & general-n path:
+        #   - n <= 8 (n^4 <= 4096): zero-division gather-table FPG (fastest, <= 786 KB table)
+        #   - n >  8 (n^4 >  4096): zero-table stride-based FPG4 (384-byte stride table, scales to n=16+)
+        if g_name is not None:
+            base_out = triton_full_perm_gather(xf, W_g, getattr(self, g_name), getattr(self, gi_name))
         else:
-            h_r2, h_r0 = triton_trace4_all(xf, self._f44_r2_tbl, n)
+            base_out = triton_full_perm_gather_rank4(xf, W_g, getattr(self, sf_name), getattr(self, si_name), n)
+        use_cu4 = (n == 3) and g_name is not None and can_use_cuda_ext(x)
+        if use_cu4:
+            h_r2, h_r0 = cuda_trace4_n3(xf, getattr(self, g_name))
+        else:
+            h_r2, h_r0 = triton_trace4_all(xf, n=n)
 
         y_r0 = torch.matmul(W0, h_r0.index_select(1, self._f44_us0).reshape(B, M0 * C_in, 1)).reshape(B, V0, C_out)
         hc2 = h_r2.index_select(1, self._f44_us1)
-        hc2 = hc2.gather(-1, cg1.view(1, M2, 1, n2).expand(B, M2, C_in, n2))
+        if cg1 is not None:
+            hc2 = hc2.gather(-1, cg1.view(1, M2, 1, n2).expand(B, M2, C_in, n2))
+        else:
+            # Arbitrary n > 64 fallback
+            hc2 = torch.stack(
+                [
+                    h_r2[:, self._f44_us1[j]].reshape(B, C_in, n, n).permute(0, 1, *(p + 2 for p in pp)).reshape(B, C_in, n2)
+                    for j, (_, pp) in enumerate(p1[9])
+                ],
+                dim=1,
+            )
         y_r2 = torch.matmul(W2, hc2.reshape(B, M2 * C_in, n2)).reshape(B, V2, C_out, n2)
 
         if use_cu4:
             return cuda_cup_accum_44_n3(base_out, y_r2, y_r0).reshape(B, C_out, n, n, n, n)
-        return triton_cup_accum_44(base_out, y_r2, y_r0, self._f44_r2_tbl, n).reshape(B, C_out, n, n, n, n)
+        return triton_cup_accum_44(base_out, y_r2, y_r0, n=n).reshape(B, C_out, n, n, n, n)
 
     def _forward_rank_batched(self, x: torch.Tensor) -> torch.Tensor:
         if self._fused_44_plan is not None and (can_use_triton_fpg(x) or (not torch.is_grad_enabled() and self.dim_n == 3 and can_use_cuda_ext(x))):
             return self._forward_fused_44_accel(x)
+        if self._fused_42_plan is not None and can_use_triton_fpg(x):
+            return self._forward_fused_42_accel(x)
+        if self._fused_24_plan is not None and can_use_triton_fpg(x):
+            return self._forward_fused_24_accel(x)
         B = x.shape[0]
         C_in = self.in_channels
         C_out = self.out_channels
@@ -626,16 +821,53 @@ class MatrixFreePlanarLinear(nn.Module):
                 device=x.device, dtype=x.dtype
             )
 
+        w_base = self.weight if self.weight.dtype == x.dtype else self.weight.to(dtype=x.dtype)
+
         for plan in self._rank_plans:
             kind = plan[0]
-            if kind == "full_perm_gather":
+            if kind == "full_perm_gather_4":
+                _, r_d, _, w_name, s_name, sf_name, si_name, g_name, gi_name, perms_4 = plan
+                w_idx = getattr(self, w_name)
+                w_sign = getattr(self, s_name).to(dtype=x.dtype)
+                G = w_idx.shape[0]
+                n_sp = n ** 4
+                W_g = w_base[w_idx] * w_sign.view(G, 1, 1)
+                if can_use_triton_fpg(x):
+                    if g_name is not None:
+                        ym = triton_full_perm_gather(
+                            x.reshape(B, C_in, n_sp), W_g, getattr(self, g_name), getattr(self, gi_name)
+                        ).reshape(out_shape)
+                    else:
+                        ym = triton_full_perm_gather_rank4(
+                            x.reshape(B, C_in, n_sp),
+                            W_g,
+                            getattr(self, sf_name),
+                            getattr(self, si_name),
+                            n,
+                        ).reshape(out_shape)
+                elif g_name is not None:
+                    g_tbl = getattr(self, g_name)
+                    Y = torch.matmul(
+                        W_g.reshape(G * C_out, C_in), x.reshape(B, C_in, n_sp)
+                    ).reshape(B, G, C_out, n_sp)
+                    idx_exp = g_tbl.view(1, G, 1, n_sp).expand(B, G, C_out, n_sp)
+                    ym = Y.gather(-1, idx_exp).sum(dim=1).reshape(out_shape)
+                else:
+                    # Memory-safe CPU / high-n fallback: never allocates (B, G, C_out, n^4)
+                    ym = x.new_zeros(out_shape)
+                    x_flat = x.reshape(B, C_in, n_sp)
+                    for g_i, perm in enumerate(perms_4):
+                        yg = torch.matmul(W_g[g_i], x_flat).reshape(out_shape)
+                        ym = ym + yg.permute(0, 1, *(p + 2 for p in perm))
+                out = ym if out is None else (out + ym)
+            elif kind == "full_perm_gather":
                 _, r_d, _, w_name, s_name, g_name, gi_name = plan
                 w_idx = getattr(self, w_name)
                 w_sign = getattr(self, s_name).to(dtype=x.dtype)
                 g_tbl = getattr(self, g_name)  # (G, n^l)
                 G, n_sp = g_tbl.shape
 
-                W_g = self.weight[w_idx] * w_sign.view(G, 1, 1)
+                W_g = w_base[w_idx] * w_sign.view(G, 1, 1)
                 if can_use_triton_fpg(x):
                     g_inv = getattr(self, gi_name)
                     ym = triton_full_perm_gather(
@@ -663,8 +895,10 @@ class MatrixFreePlanarLinear(nn.Module):
                     h = x if in_is_id else x.permute(0, 1, *in_perm)
                     if c_d > 0:
                         if self.group == "spn":
+                            J_flat = form.reshape(-1)
+                            n2_sp = n * n
                             for _ in range(c_d):
-                                h = torch.einsum("...ij,ij->...", h, form)
+                                h = torch.matmul(h.reshape(*h.shape[:-2], n2_sp), J_flat)
                         else:
                             for _ in range(c_d):
                                 h = h.diagonal(dim1=-2, dim2=-1).sum(dim=-1)
@@ -689,14 +923,14 @@ class MatrixFreePlanarLinear(nn.Module):
                 # 3. ONE fused BLAS GEMM for ALL diagrams of rank r_d!
                 # W_mat: (V_r, M_in, C_out, C_in) -> (V_r * C_out, M_in * C_in)
                 W_mat = (
-                    self.weight[cell_idx] * cell_sign.view(V_r, M_in, 1, 1)
+                    w_base[cell_idx] * cell_sign.view(V_r, M_in, 1, 1)
                 ).permute(0, 2, 1, 3).reshape(V_r * C_out, M_in * C_in)
                 Y_v = torch.matmul(W_mat, H_cols.reshape(B, M_in * C_in, n_sp)).reshape(
                     B, V_r, C_out, *(n,) * r_d
                 )
 
                 # 4. Expand only the V_r unique output cup-layouts (V_4=1, V_2=6, V_0=3)
-                for v_i, (num_top, post_perm, post_is_id) in enumerate(out_meta):
+                for v_i, (num_top, post_perm, post_is_id, _) in enumerate(out_meta):
                     ym = Y_v[:, v_i]
                     for _ in range(num_top):
                         ym = ym.unsqueeze(-1).unsqueeze(-1) * form
@@ -738,6 +972,10 @@ class MatrixFreePlanarLinear(nn.Module):
             out = x.new_zeros(out_shape)
         elif self._fast_plan is not None:
             out = self._forward_fast(x)
+        elif self._fused_42_plan is not None and can_use_triton_fpg(x):
+            out = self._forward_fused_42_accel(x)
+        elif self._fused_24_plan is not None and can_use_triton_fpg(x):
+            out = self._forward_fused_24_accel(x)
         elif self._rank_plans:
             out = self._forward_rank_batched(x)
         else:

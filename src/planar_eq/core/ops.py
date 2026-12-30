@@ -7,7 +7,7 @@ materializing dense `(n^l, n^k)` basis operator matrices or `n^n` Levi-Civita te
 from __future__ import annotations
 
 from functools import lru_cache
-from itertools import permutations, product
+from itertools import combinations, permutations
 from typing import List, Optional, Tuple
 
 import torch
@@ -163,6 +163,95 @@ def _levi_civita_flat_cached(
     )
 
 
+def _build_hodge_complement_cpu(
+    dim_n: int,
+    f_b: int,
+    f_t: int,
+) -> Tuple[Tuple[int, ...], Tuple[int, ...], Tuple[float, ...]]:
+    """Build sorted complement pairs (I, J) of size C(n, f_t) and parity sgn(I, J).
+
+    Avoids O(n!) enumeration completely: for SO(8) 4->4 this has only C(8,4)=70 entries
+    instead of 8!=40,320; for SO(10) 5->5 only C(10,5)=252 instead of 10!=3,628,800.
+    """
+    i_flats: List[int] = []
+    j_flats: List[int] = []
+    signs: List[float] = []
+    all_idx = tuple(range(dim_n))
+    for top_combo in combinations(all_idx, f_t):
+        top_set = set(top_combo)
+        bot_combo = tuple(v for v in all_idx if v not in top_set)
+
+        i_flat = 0
+        for v in top_combo:
+            i_flat = i_flat * dim_n + v
+        j_flat = 0
+        for v in bot_combo:
+            j_flat = j_flat * dim_n + v
+
+        # Both top_combo and bot_combo are strictly increasing, so inversions occur only across (top, bot)
+        inv = 0
+        for a in top_combo:
+            for b in bot_combo:
+                if a > b:
+                    inv += 1
+
+        i_flats.append(i_flat)
+        j_flats.append(j_flat)
+        signs.append(-1.0 if (inv % 2) else 1.0)
+    return tuple(i_flats), tuple(j_flats), tuple(signs)
+
+
+@lru_cache(maxsize=64)
+def _hodge_complement_cpu(
+    dim_n: int,
+    f_b: int,
+    f_t: int,
+) -> Tuple[Tuple[int, ...], Tuple[int, ...], Tuple[float, ...]]:
+    return _build_hodge_complement_cpu(dim_n, f_b, f_t)
+
+
+@lru_cache(maxsize=64)
+def _hodge_complement_cached(
+    dim_n: int,
+    f_b: int,
+    f_t: int,
+    device_type: str,
+    device_index: Optional[int],
+    dtype: torch.dtype,
+) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    i_flats, j_flats, signs = _hodge_complement_cpu(dim_n, f_b, f_t)
+    dev = _make_device(device_type, device_index)
+    return (
+        torch.tensor(i_flats, device=dev, dtype=torch.long),
+        torch.tensor(j_flats, device=dev, dtype=torch.long),
+        torch.tensor(signs, device=dev, dtype=dtype),
+    )
+
+
+def _alternating_sum(x: torch.Tensor, m: int) -> torch.Tensor:
+    """Exact alternating sum over all m! permutations of the trailing `m` axes in O(m^2) ops.
+
+    Uses the nested coset chain S_1 < S_2 < ... < S_m: at step r, sums the r signed
+    coset shifts moving each axis into the leading position of the trailing r axes.
+    """
+    if m <= 1:
+        return x
+    ndim = x.ndim
+    h = x
+    for r in range(2, m + 1):
+        start = ndim - r
+        prefix = list(range(start))
+        tail = list(range(start, ndim))
+        acc = h
+        for s in range(1, r):
+            # Move input axis s to the front of tail (inverse perm puts tail[0] at pos s)
+            perm = prefix + tail[1 : s + 1] + [tail[0]] + tail[s + 1 :]
+            term = h.permute(*perm)
+            acc = (acc - term) if (s % 2 == 1) else (acc + term)
+        h = acc
+    return h
+
+
 def _apply_levi_civita_sparse(
     x: torch.Tensor,
     dim_n: int,
@@ -171,9 +260,13 @@ def _apply_levi_civita_sparse(
 ) -> torch.Tensor:
     """Contract the trailing `f_b` spatial axes of `x` with epsilon_{i_1..i_n}.
 
-    Never materializes the dense `(n,)*n` tensor for general `n`. Instead uses
-    exact unrolled specializations for `dim_n == 3` and `n!`-entry sparse
-    indexing for `4 <= dim_n <= 7`.
+    Works for arbitrary `dim_n >= 1` with zero `n^n` dense tensor materialization and
+    zero `n!` explosion:
+      - `dim_n == 3`: exact zero-loop specializations.
+      - `f_t == 0` and `dim_n <= 7`: single cached flat-gather + dot-product matmul.
+      - General `(dim_n, f_b, f_t)` (including `dim_n >= 8`, e.g. `SO(8) 4->4`, `SO(10) 5->5`):
+        Factorized Hodge Star `Alt_{f_t} o Scatter_{C(n, f_t)} o Sign o Gather_{C(n, f_b)} o Alt_{f_b}`
+        running in O(f_b^2 n^{f_b} + f_t^2 n^{f_t}) with exact autograd and `torch.compile` safety.
 
     Input shape:  `(B, C, *rest, *free_bottom)`  where `len(free_bottom) == f_b`
     Output shape: `(B, C, *rest, *free_top)`     where `len(free_top) == f_t`
@@ -229,8 +322,8 @@ def _apply_levi_civita_sparse(
     base_shape = x.shape[: x.ndim - f_b]
     out_shape = base_shape + (dim_n,) * f_t
 
-    # Fast single-matmul contraction when all n indices are contracted (f_t == 0)
-    if f_t == 0:
+    # Fast single-matmul contraction when all n indices are contracted (f_t == 0) and n <= 7
+    if f_t == 0 and dim_n <= 7:
         if not _is_compiling():
             flat_idx, sgn_vec = _levi_civita_flat_cached(dim_n, x.device.type, x.device.index, x.dtype)
         else:
@@ -246,29 +339,29 @@ def _apply_levi_civita_sparse(
         x_flat = x.reshape(*base_shape, dim_n ** f_b)
         return torch.matmul(x_flat.index_select(-1, flat_idx), sgn_vec)
 
-    perms, signs = _levi_civita_sparse_cpu(dim_n)
-    lead_slices = (slice(None),) * (x.ndim - f_b)
-    out_terms = {}
-    for perm, sgn in zip(perms, signs):
-        top_idx = perm[:f_t]
-        if f_b > 0:
-            term = sgn * x[lead_slices + perm[f_t:]]
-        else:
-            term = x.new_full(base_shape, sgn)
-        if top_idx in out_terms:
-            out_terms[top_idx] = out_terms[top_idx] + term
-        else:
-            out_terms[top_idx] = term
+    # Factorized Hodge Star: works for arbitrary dim_n (no n <= 7 cap)
+    if not _is_compiling():
+        i_flat, j_flat, pair_signs = _hodge_complement_cached(
+            dim_n, f_b, f_t, x.device.type, x.device.index, x.dtype
+        )
+    else:
+        i_f, j_f, sgns = _build_hodge_complement_cpu(dim_n, f_b, f_t)
+        i_flat = torch.tensor(i_f, device=x.device, dtype=torch.long)
+        j_flat = torch.tensor(j_f, device=x.device, dtype=torch.long)
+        pair_signs = torch.tensor(sgns, device=x.device, dtype=x.dtype)
 
-    zero = torch.zeros(base_shape, device=x.device, dtype=x.dtype)
-    if f_t == 1:
-        return torch.stack([out_terms.get((i,), zero) for i in range(dim_n)], dim=-1)
+    if f_b > 0:
+        x_alt = _alternating_sum(x, f_b)
+        vals = x_alt.reshape(*base_shape, dim_n ** f_b).index_select(-1, j_flat)
+    else:
+        vals = x.unsqueeze(-1)
 
-    stacked = torch.stack(
-        [out_terms.get(t, zero) for t in product(range(dim_n), repeat=f_t)],
-        dim=-1,
-    )
-    return stacked.reshape(out_shape)
+    if f_t == 0:
+        return vals.squeeze(-1)
+
+    vals = vals * pair_signs
+    z = x.new_zeros(*base_shape, dim_n ** f_t).index_copy(-1, i_flat, vals)
+    return _alternating_sum(z.reshape(out_shape), f_t)
 
 
 def _apply_classical_matrix_free(

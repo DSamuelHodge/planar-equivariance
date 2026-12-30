@@ -25,10 +25,22 @@ from planar_eq.core.ops import (
     unit_vector_stf4,
     voigt_psd_square,
 )
+from planar_eq.core.packed import (
+    PackedSymmetricPlanarLinear,
+    mandel_to_packed_voigt,
+    pack_symmetric,
+    packed_dim,
+    packed_voigt_psd_square,
+    packed_voigt_to_mandel,
+    subspace_order,
+    symmetric_orthonormal_basis,
+    unpack_symmetric,
+)
 
 __all__ = [
     "Factorization",
     "MatrixFreePlanarLinear",
+    "PackedSymmetricPlanarLinear",
     "PlanarDiagram",
     "PlanarQuadraticBlock",
     "apply_factorization",
@@ -37,10 +49,17 @@ __all__ = [
     "decompose_stf_rank4",
     "generate_basis",
     "generate_brauer_basis",
+    "mandel_to_packed_voigt",
     "normalize_group",
+    "pack_symmetric",
+    "packed_dim",
+    "packed_voigt_psd_square",
+    "packed_voigt_to_mandel",
     "project_stf_rank2",
     "project_stf_rank4",
     "prune_dependent_basis",
+    "subspace_order",
+    "symmetric_orthonormal_basis",
     "symmetrize_minor_rank4",
     "symmetrize_rank2",
     "symmetrize_total_rank4",
@@ -48,5 +67,6 @@ __all__ = [
     "symplectic_form",
     "unit_vector_stf2",
     "unit_vector_stf4",
+    "unpack_symmetric",
     "voigt_psd_square",
 ]
