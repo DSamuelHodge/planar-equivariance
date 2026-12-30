@@ -703,6 +703,118 @@ if HAS_TRITON:
         tl.store(out_b + offs_o * 3 + 2, acc2.to(dt), mask=mask_o)
 
     @triton.jit
+    def _cross_2_1_bwd_x_kernel(
+        dO_ptr,
+        W_ptr,
+        dX_ptr,
+        B,
+        C_in,
+        C_out,
+        BLOCK_C: tl.constexpr,
+        BLOCK_O: tl.constexpr,
+    ):
+        """Fused skew-symmetric adjoint of cross_2_1: (B, C_out, 3) -> (B, C_in, 3, 3)."""
+        pid_b = tl.program_id(0)
+        pid_c = tl.program_id(1)
+        offs_c = pid_c * BLOCK_C + tl.arange(0, BLOCK_C)
+        mask_c = offs_c < C_in
+
+        g0 = tl.zeros((BLOCK_C,), dtype=tl.float32)
+        g1 = tl.zeros((BLOCK_C,), dtype=tl.float32)
+        g2 = tl.zeros((BLOCK_C,), dtype=tl.float32)
+
+        do_b = dO_ptr + pid_b * (C_out * 3)
+        for o0 in range(0, C_out, BLOCK_O):
+            offs_o = o0 + tl.arange(0, BLOCK_O)
+            mask_o = offs_o < C_out
+            do_o = do_b + offs_o * 3
+
+            d0 = tl.load(do_o + 0, mask=mask_o, other=0.0).to(tl.float32)
+            d1 = tl.load(do_o + 1, mask=mask_o, other=0.0).to(tl.float32)
+            d2 = tl.load(do_o + 2, mask=mask_o, other=0.0).to(tl.float32)
+
+            wt_tile = tl.load(
+                W_ptr + offs_o[None, :] * C_in + offs_c[:, None],
+                mask=mask_c[:, None] & mask_o[None, :],
+                other=0.0,
+            ).to(tl.float32)
+
+            g0 += tl.sum(wt_tile * d0[None, :], axis=1)
+            g1 += tl.sum(wt_tile * d1[None, :], axis=1)
+            g2 += tl.sum(wt_tile * d2[None, :], axis=1)
+
+        dx_c = dX_ptr + pid_b * (C_in * 9) + offs_c * 9
+        dt = dX_ptr.dtype.element_ty
+        z = tl.zeros((BLOCK_C,), dtype=dt)
+        g0_t = g0.to(dt)
+        g1_t = g1.to(dt)
+        g2_t = g2.to(dt)
+        tl.store(dx_c + 0, z, mask=mask_c)
+        tl.store(dx_c + 1, g2_t, mask=mask_c)
+        tl.store(dx_c + 2, -g1_t, mask=mask_c)
+        tl.store(dx_c + 3, -g2_t, mask=mask_c)
+        tl.store(dx_c + 4, z, mask=mask_c)
+        tl.store(dx_c + 5, g0_t, mask=mask_c)
+        tl.store(dx_c + 6, g1_t, mask=mask_c)
+        tl.store(dx_c + 7, -g0_t, mask=mask_c)
+        tl.store(dx_c + 8, z, mask=mask_c)
+
+    @triton.jit
+    def _cross_2_1_bwd_w_kernel(
+        dO_ptr,
+        X_ptr,
+        dW_partial_ptr,
+        B,
+        C_in,
+        C_out,
+        SPLIT_B,
+        ALLOW_TF32: tl.constexpr,
+        BLOCK_O: tl.constexpr,
+        BLOCK_C: tl.constexpr,
+        BLOCK_B: tl.constexpr,
+    ):
+        """Split-B fused weight gradient for cross_2_1: dW[o, c] = sum_{b, k} dO[b, o, k] * c(X[b, c])_k."""
+        pid_s = tl.program_id(0)
+        pid_o = tl.program_id(1)
+        pid_c = tl.program_id(2)
+        offs_o = pid_o * BLOCK_O + tl.arange(0, BLOCK_O)
+        offs_c = pid_c * BLOCK_C + tl.arange(0, BLOCK_C)
+        mask_o = offs_o < C_out
+        mask_c = offs_c < C_in
+
+        chunk_b = tl.cdiv(B, SPLIT_B)
+        b_start = pid_s * chunk_b
+        b_end = tl.minimum(b_start + chunk_b, B)
+
+        acc = tl.zeros((BLOCK_O, BLOCK_C), dtype=tl.float32)
+        for b0 in range(b_start, b_end, BLOCK_B):
+            offs_b = b0 + tl.arange(0, BLOCK_B)
+            mask_b = offs_b < b_end
+            do_base = dO_ptr + (offs_b[None, :] * C_out + offs_o[:, None]) * 3
+            x_base = X_ptr + (offs_b[:, None] * C_in + offs_c[None, :]) * 9
+            mask_ob = mask_o[:, None] & mask_b[None, :]
+            mask_bc = mask_b[:, None] & mask_c[None, :]
+
+            d0 = tl.load(do_base + 0, mask=mask_ob, other=0.0)
+            c0 = tl.load(x_base + 5, mask=mask_bc, other=0.0) - tl.load(x_base + 7, mask=mask_bc, other=0.0)
+            acc = tl.dot(d0, c0, acc=acc, allow_tf32=ALLOW_TF32)
+
+            d1 = tl.load(do_base + 1, mask=mask_ob, other=0.0)
+            c1 = tl.load(x_base + 6, mask=mask_bc, other=0.0) - tl.load(x_base + 2, mask=mask_bc, other=0.0)
+            acc = tl.dot(d1, c1, acc=acc, allow_tf32=ALLOW_TF32)
+
+            d2 = tl.load(do_base + 2, mask=mask_ob, other=0.0)
+            c2 = tl.load(x_base + 1, mask=mask_bc, other=0.0) - tl.load(x_base + 3, mask=mask_bc, other=0.0)
+            acc = tl.dot(d2, c2, acc=acc, allow_tf32=ALLOW_TF32)
+
+        out_base = dW_partial_ptr + pid_s * (C_out * C_in)
+        tl.store(
+            out_base + offs_o[:, None] * C_in + offs_c[None, :],
+            acc,
+            mask=mask_o[:, None] & mask_c[None, :],
+        )
+
+    @triton.jit
     def _brauer_2_2_fwd_kernel(
         X_ptr,
         Tr_ptr,
@@ -791,6 +903,57 @@ if HAS_TRITON:
     ) -> torch.Tensor:
         return torch.empty((x.shape[0], w.shape[0], 3), device=x.device, dtype=x.dtype)
 
+    @torch.library.custom_op("planar_eq::triton_cross_2_1_bwd_x", mutates_args=())
+    def _op_cross_2_1_bwd_x(
+        grad_out: torch.Tensor,
+        w: torch.Tensor,
+    ) -> torch.Tensor:
+        B, C_out = grad_out.shape[0], grad_out.shape[1]
+        C_in = w.shape[1]
+        doc = grad_out.contiguous()
+        wc = w.contiguous()
+        dx = torch.empty((B, C_in, 3, 3), device=doc.device, dtype=doc.dtype)
+        block_c, block_o = 32, 32
+        grid = (B, triton.cdiv(C_in, block_c))
+        _cross_2_1_bwd_x_kernel[grid](doc, wc, dx, B, C_in, C_out, block_c, block_o)
+        return dx
+
+    @_op_cross_2_1_bwd_x.register_fake
+    def _fake_cross_2_1_bwd_x(
+        grad_out: torch.Tensor,
+        w: torch.Tensor,
+    ) -> torch.Tensor:
+        return torch.empty((grad_out.shape[0], w.shape[1], 3, 3), device=grad_out.device, dtype=grad_out.dtype)
+
+    @torch.library.custom_op("planar_eq::triton_cross_2_1_bwd_w", mutates_args=())
+    def _op_cross_2_1_bwd_w(
+        grad_out: torch.Tensor,
+        x: torch.Tensor,
+        w_dtype: torch.dtype,
+        allow_tf32: bool = False,
+    ) -> torch.Tensor:
+        B, C_out = grad_out.shape[0], grad_out.shape[1]
+        C_in = x.shape[1]
+        doc = grad_out.contiguous()
+        xc = x.contiguous()
+        block_o, block_c, block_b = 32, 32, 32
+        split_b = max(1, min(16, triton.cdiv(B, block_b)))
+        dw_p = torch.empty((split_b, C_out, C_in), device=xc.device, dtype=torch.float32)
+        grid = (split_b, triton.cdiv(C_out, block_o), triton.cdiv(C_in, block_c))
+        _cross_2_1_bwd_w_kernel[grid](
+            doc, xc, dw_p, B, C_in, C_out, split_b, allow_tf32, block_o, block_c, block_b
+        )
+        return dw_p.sum(dim=0).to(w_dtype)
+
+    @_op_cross_2_1_bwd_w.register_fake
+    def _fake_cross_2_1_bwd_w(
+        grad_out: torch.Tensor,
+        x: torch.Tensor,
+        w_dtype: torch.dtype,
+        allow_tf32: bool = False,
+    ) -> torch.Tensor:
+        return torch.empty((grad_out.shape[1], x.shape[1]), device=x.device, dtype=w_dtype)
+
     def _cross_2_1_setup(ctx, inputs, output):
         x, w, allow_tf32 = inputs
         ctx.save_for_backward(x, w)
@@ -798,23 +961,8 @@ if HAS_TRITON:
 
     def _cross_2_1_bwd(ctx, grad_out: torch.Tensor):
         x, w = ctx.saved_tensors
-        dx = dw = None
-        if ctx.needs_input_grad[0]:
-            # g = W^T @ grad_out -> (B, C_in, 3), then skew-symmetrize to (B, C_in, 3, 3)
-            g = torch.matmul(w.t(), grad_out)
-            g0, g1, g2 = g[..., 0], g[..., 1], g[..., 2]
-            z = torch.zeros_like(g0)
-            row0 = torch.stack([z, g2, -g1], dim=-1)
-            row1 = torch.stack([-g2, z, g0], dim=-1)
-            row2 = torch.stack([g1, -g0, z], dim=-1)
-            dx = torch.stack([row0, row1, row2], dim=-2)
-        if ctx.needs_input_grad[1]:
-            xf = x.reshape(x.shape[0], x.shape[1], 9)
-            c0 = xf[..., 5] - xf[..., 7]
-            c1 = xf[..., 6] - xf[..., 2]
-            c2 = xf[..., 1] - xf[..., 3]
-            c = torch.stack([c0, c1, c2], dim=-1)
-            dw = torch.einsum("bok,bck->oc", grad_out.float(), c.float()).to(w.dtype)
+        dx = _op_cross_2_1_bwd_x(grad_out, w) if ctx.needs_input_grad[0] else None
+        dw = _op_cross_2_1_bwd_w(grad_out, x, w.dtype, ctx.allow_tf32) if ctx.needs_input_grad[1] else None
         return dx, dw, None
 
     _op_cross_2_1.register_autograd(_cross_2_1_bwd, setup_context=_cross_2_1_setup)

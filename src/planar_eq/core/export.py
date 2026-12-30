@@ -1,4 +1,4 @@
-"""Export utilities (PyTorch ExportedProgram `.pt2` / ONNX) for CFD solver deployment."""
+"""Export utilities (PyTorch ExportedProgram `.pt2` / ONNX) for standalone deployment."""
 
 from __future__ import annotations
 

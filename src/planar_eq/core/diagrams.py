@@ -9,7 +9,7 @@ Supports:
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from functools import lru_cache
 from typing import Callable, Iterable, List, Literal, Optional, Sequence, Tuple
 
@@ -370,22 +370,27 @@ def _compute_kept_indices(
 
     M = torch.stack(cols, dim=1)  # (num_probes * n^l, num_diagrams)
 
-    # Modified Gram-Schmidt with re-orthogonalization to keep indices in original order
+    # Modified/DGKS Gram-Schmidt using vectorized BLAS gemv (2 passes for stability)
+    num_rows, num_cols = M.shape
+    Q = torch.empty((num_rows, num_cols), dtype=M.dtype, device=M.device)
     kept_indices: List[int] = []
-    ortho_vecs: List[torch.Tensor] = []
-    for j in range(M.shape[1]):
-        v = M[:, j].clone()
-        orig_norm = v.norm().item()
+    rank = 0
+    for j in range(num_cols):
+        v = M[:, j]
+        orig_norm = float(v.norm().item())
         if orig_norm < tol:
             continue
-        for q in ortho_vecs:
-            v = v - torch.dot(q, v) * q
-        # Re-orthogonalize once for numerical stability
-        for q in ortho_vecs:
-            v = v - torch.dot(q, v) * q
-        v_norm = v.norm().item()
+        if rank > 0:
+            Qk = Q[:, :rank]
+            v = v - Qk @ (Qk.t() @ v)
+            # Re-orthogonalize once (DGKS) for numerical stability
+            v = v - Qk @ (Qk.t() @ v)
+        else:
+            v = v.clone()
+        v_norm = float(v.norm().item())
         if v_norm > tol * orig_norm:
-            ortho_vecs.append(v / v_norm)
+            Q[:, rank] = v / v_norm
+            rank += 1
             kept_indices.append(j)
 
     return tuple(kept_indices)
