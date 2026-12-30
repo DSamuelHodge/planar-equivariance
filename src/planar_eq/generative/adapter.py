@@ -257,22 +257,39 @@ class FrameFlowAdapter(SteerableFlowAdapter):
             rot_0 = so3_exp(torch.randn(K, N, 3, device=device, dtype=dtype) * math.pi)
         trans_0 = trans_0 - trans_0.mean(dim=1, keepdim=True)
         res_mask = torch.ones(K, N, device=device, dtype=dtype)
-        return FlowState(trans_t=trans_0, rotmats_t=rot_0, extra={"res_mask": res_mask})
+        res_idx = torch.arange(N, device=device, dtype=dtype).unsqueeze(0).expand(K, N)
+        trans_sc = torch.zeros_like(trans_0)
+        return FlowState(
+            trans_t=trans_0,
+            rotmats_t=rot_0,
+            extra={"res_mask": res_mask, "res_idx": res_idx, "trans_sc": trans_sc},
+        )
 
     def _call_model(self, state: FlowState, t: torch.Tensor) -> Dict[str, torch.Tensor]:
         if self.forward_fn is not None:
             return self.forward_fn(self.model, state, t)
         K, N, _ = state.trans_t.shape
+        dev, dt = state.trans_t.device, state.trans_t.dtype
+        res_mask = state.extra.get("res_mask", torch.ones(K, N, device=dev, dtype=dt))
+        diffuse_mask = state.extra.get("diffuse_mask", res_mask)
+        res_idx = state.extra.get("res_idx", torch.arange(N, device=dev, dtype=dt).unsqueeze(0).expand(K, N))
+        trans_sc = state.extra.get("trans_sc", torch.zeros_like(state.trans_t))
+        t_c = t.clamp(self.t_eps, 0.999)
         batch = {
             "trans_t": state.trans_t,
             "rotmats_t": state.rotmats_t,
-            "t": t,
-            "res_mask": state.extra.get("res_mask", torch.ones(K, N, device=state.trans_t.device, dtype=state.trans_t.dtype)),
-            "diffuse_mask": state.extra.get("diffuse_mask", torch.ones(K, N, device=state.trans_t.device, dtype=state.trans_t.dtype)),
-            "so3_t": t.unsqueeze(-1),
-            "r3_t": t.unsqueeze(-1),
+            "t": t_c,
+            "res_mask": res_mask,
+            "diffuse_mask": diffuse_mask,
+            "res_idx": res_idx,
+            "so3_t": t_c.unsqueeze(-1),
+            "r3_t": t_c.unsqueeze(-1),
+            "trans_sc": trans_sc,
         }
-        return self.model(batch)
+        out = self.model(batch)
+        if "pred_trans" in out:
+            state.extra["trans_sc"] = out["pred_trans"].detach()
+        return out
 
     def predict(
         self,
@@ -456,6 +473,7 @@ class AdapterSMCResult:
     wall_ms: float
     ms_per_step: float
     final_rotmats: Optional[torch.Tensor] = None  # (N, 3, 3) when SE(3) frames are present
+    mean_ess: float = 0.0
 
 
 @torch.no_grad()
@@ -466,9 +484,10 @@ def run_steered_smc(
     *,
     num_particles: int = 8,
     num_steps: int = 30,
-    beta: float = 6.0,
-    anneal_beta: bool = True,
-    steer_t_range: Tuple[float, float] = (0.30, 0.94),
+    beta: float = 4.0,
+    anneal_beta: bool = False,
+    use_resampling: bool = True,
+    steer_t_range: Tuple[float, float] = (0.35, 0.94),
     steer_every: int = 2,
     sde_noise: float = 0.25,
     rot_sde_noise: float = 0.10,
@@ -497,7 +516,7 @@ def run_steered_smc(
         t = torch.full((K,), t_val, device=dev, dtype=dtype)
         trans_vel, rot_vel, trans_1_hat = adapter.predict(state, t)
 
-        if energy_fn is not None and (t_start <= t_val <= t_end) and (step % steer_step == 0):
+        if use_resampling and energy_fn is not None and (t_start <= t_val <= t_end) and (step % steer_step == 0):
             ca_hat = adapter.to_ca_ang(trans_1_hat)
             energies = energy_fn(ca_hat).to(device=dev, dtype=dtype)
             beta_t = beta * min(1.0, max(0.0, (t_val - t_start) / t_span)) if anneal_beta else beta
@@ -540,6 +559,7 @@ def run_steered_smc(
         best_idx = 0
     wall_ms = (time.perf_counter() - t0) * 1e3
     best_rot = state.rotmats_t[best_idx] if state.rotmats_t is not None else None
+    mean_ess = sum(ess_history) / len(ess_history) if ess_history else float(K)
     return AdapterSMCResult(
         best_ca_ang=all_ca[best_idx],
         all_ca_ang=all_ca,
@@ -549,4 +569,5 @@ def run_steered_smc(
         wall_ms=wall_ms,
         ms_per_step=wall_ms / num_steps,
         final_rotmats=best_rot,
+        mean_ess=mean_ess,
     )

@@ -1,0 +1,35 @@
+{
+  "backbone": "microsoft/protein-frame-flow weights/pdb_amortization/published.ckpt (16.78M, frozen, zero retraining)",
+  "hardware": "NVIDIA L4 (CUDA + C++ -O3)",
+  "scaffold": "2IT7 (EETI-II linear ICK knottin, 28 res, 6 fixed Cys [1,8,14,18,20,26], 22 free loop res)",
+  "num_particles": 12,
+  "num_steps": 22,
+  "num_seeds": 24,
+  "sde_noise_ang": 0.9,
+  "rot_sde_noise": 0.12,
+  "note": "Exact values transcribed from completed Colab L4 runs (cells b-pI0P0dEYc2 and w1gMgAPHF7lA).",
+  "native_0pct_mirror_w_st100_w_topo6_beta3_t055": {
+    "unguarded_sde": {"valid": 9, "valid_rate": 0.375, "ca_ca_ang": 3.84, "div_ang": 3.75, "rmsd_ang": 3.65, "wall_ms": 904, "resamples": 0.0, "cats": {"self_piercing_clash": 15, "valid_ick": 9}},
+    "steric_smc":    {"valid": 22, "valid_rate": 0.9167, "ca_ca_ang": 3.79, "div_ang": 3.48, "rmsd_ang": 3.47, "wall_ms": 927, "resamples": 2.0, "cats": {"valid_ick": 22, "self_piercing_clash": 2}},
+    "abelian_smc":   {"valid": 21, "valid_rate": 0.875, "ca_ca_ang": 3.75, "div_ang": 3.37, "rmsd_ang": 3.23, "wall_ms": 942, "resamples": 5.0, "cats": {"self_piercing_clash": 3, "valid_ick": 21}},
+    "uq_link_smc":   {"valid": 22, "valid_rate": 0.9167, "ca_ca_ang": 3.76, "div_ang": 3.48, "rmsd_ang": 3.41, "wall_ms": 943, "resamples": 3.2, "cats": {"valid_ick": 22, "self_piercing_clash": 2}}
+  },
+  "chiral_50pct_mirror_w_st40_w_topo12_beta8_t030_clash_free_select": {
+    "unguarded_sde": {"valid": 3, "valid_rate": 0.125, "ca_ca_ang": 3.74, "div_ang": 4.67, "rmsd_ang": 3.31, "wall_ms": 907, "resamples": 0.0, "cats": {"mirror_threaded": 6, "self_piercing_clash": 15, "valid_ick": 3}},
+    "steric_smc":    {"valid": 12, "valid_rate": 0.5, "ca_ca_ang": 3.79, "div_ang": 4.86, "rmsd_ang": 3.4, "wall_ms": 924, "resamples": 2.5, "cats": {"mirror_threaded": 9, "valid_ick": 12, "self_piercing_clash": 3}},
+    "abelian_smc":   {"valid": 14, "valid_rate": 0.5833, "ca_ca_ang": 3.77, "div_ang": 4.64, "rmsd_ang": 3.3, "wall_ms": 955, "resamples": 6.4, "cats": {"valid_ick": 14, "mirror_threaded": 5, "self_piercing_clash": 5}},
+    "uq_link_smc":   {"valid": 17, "valid_rate": 0.7083, "ca_ca_ang": 3.76, "div_ang": 4.12, "rmsd_ang": 3.26, "wall_ms": 952, "resamples": 4.8, "cats": {"valid_ick": 17, "self_piercing_clash": 4, "mirror_threaded": 3}}
+  },
+  "chiral_50pct_mirror_1nb1_6cys_free_termini": {
+    "unguarded_sde": {"valid": 0, "valid_rate": 0.0, "cats": {"broken_cyclic_bond": 24}},
+    "steric_smc":    {"valid": 2, "valid_rate": 0.0833, "cats": {"broken_cyclic_bond": 22, "valid_ick": 2}},
+    "abelian_smc":   {"valid": 2, "valid_rate": 0.0833, "cats": {"broken_cyclic_bond": 22, "valid_ick": 2}},
+    "uq_link_smc":   {"valid": 2, "valid_rate": 0.0833, "cats": {"broken_cyclic_bond": 22, "valid_ick": 2}}
+  },
+  "mse_snr_diagnostic_real_ff_2it7": {
+    "full_backbone_valid_ick": 0.848,
+    "full_backbone_mirror_threaded": 1.078,
+    "ring_bridge_link_valid_ick": 0.355,
+    "ring_bridge_link_mirror_threaded": 1.073
+  }
+}
