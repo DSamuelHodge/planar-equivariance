@@ -25,6 +25,8 @@ from planar_eq.core.cuda_kernels import (
 from planar_eq.core.ops import apply_factorization, symplectic_form
 from planar_eq.core.triton_kernels import (
     can_use_triton_fpg,
+    triton_brauer_2_2,
+    triton_cross_2_1,
     triton_cup_accum_44,
     triton_full_perm_gather,
     triton_trace4_all,
@@ -245,6 +247,8 @@ class MatrixFreePlanarLinear(nn.Module):
 
         if kind == "brauer_2_2":
             i_id, i_tr, i_tp = meta
+            if can_use_triton_fpg(x):
+                return triton_brauer_2_2(x, self.weight[i_id], self.weight[i_tr], self.weight[i_tp])
             if not torch.is_grad_enabled() and self.dim_n == 3 and can_use_cuda_ext(x):
                 return cuda_brauer_2_2_n3_fwd(x, self.weight[i_id], self.weight[i_tr], self.weight[i_tp])
             B, C_in, n, _ = x.shape
@@ -273,6 +277,8 @@ class MatrixFreePlanarLinear(nn.Module):
             return F.linear(s, w)
 
         if kind == "cross_2_1":
+            if can_use_triton_fpg(x):
+                return triton_cross_2_1(x, w)
             if not torch.is_grad_enabled() and can_use_cuda_ext(x):
                 return cuda_cross_2_1_fwd(x, w)
             B, C_in = x.shape[0], self.in_channels

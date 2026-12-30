@@ -649,6 +649,245 @@ if HAS_TRITON:
 
     _op_cup_accum_44.register_autograd(_cup44_backward, setup_context=_cup44_setup_context)
 
+    # ------------------------------------------------------------------
+    # 4. Fused SO(3) 2->1 (cross_2_1) & O(n) 2->2 (brauer_2_2) kernels
+    #    Direct-launched (no @triton.autotune) with exact adjoints.
+    # ------------------------------------------------------------------
+
+    @triton.jit
+    def _cross_2_1_fwd_kernel(
+        X_ptr,
+        W_ptr,
+        Out_ptr,
+        B,
+        C_in,
+        C_out,
+        ALLOW_TF32: tl.constexpr,
+        BLOCK_O: tl.constexpr,
+        BLOCK_C: tl.constexpr,
+    ):
+        """Fused Levi-Civita contraction + linear map: (B, C_in, 3, 3) -> (B, C_out, 3)."""
+        pid_b = tl.program_id(0)
+        pid_o = tl.program_id(1)
+        offs_o = pid_o * BLOCK_O + tl.arange(0, BLOCK_O)
+        mask_o = offs_o < C_out
+
+        acc0 = tl.zeros((BLOCK_O,), dtype=tl.float32)
+        acc1 = tl.zeros((BLOCK_O,), dtype=tl.float32)
+        acc2 = tl.zeros((BLOCK_O,), dtype=tl.float32)
+
+        x_b = X_ptr + pid_b * (C_in * 9)
+        for c0 in range(0, C_in, BLOCK_C):
+            offs_c = c0 + tl.arange(0, BLOCK_C)
+            mask_c = offs_c < C_in
+            xc = x_b + offs_c * 9
+
+            c_0 = (tl.load(xc + 5, mask=mask_c, other=0.0) - tl.load(xc + 7, mask=mask_c, other=0.0)).to(tl.float32)
+            c_1 = (tl.load(xc + 6, mask=mask_c, other=0.0) - tl.load(xc + 2, mask=mask_c, other=0.0)).to(tl.float32)
+            c_2 = (tl.load(xc + 1, mask=mask_c, other=0.0) - tl.load(xc + 3, mask=mask_c, other=0.0)).to(tl.float32)
+
+            w_tile = tl.load(
+                W_ptr + offs_o[:, None] * C_in + offs_c[None, :],
+                mask=mask_o[:, None] & mask_c[None, :],
+                other=0.0,
+            ).to(tl.float32)
+
+            acc0 += tl.sum(w_tile * c_0[None, :], axis=1)
+            acc1 += tl.sum(w_tile * c_1[None, :], axis=1)
+            acc2 += tl.sum(w_tile * c_2[None, :], axis=1)
+
+        out_b = Out_ptr + pid_b * (C_out * 3)
+        dt = Out_ptr.dtype.element_ty
+        tl.store(out_b + offs_o * 3 + 0, acc0.to(dt), mask=mask_o)
+        tl.store(out_b + offs_o * 3 + 1, acc1.to(dt), mask=mask_o)
+        tl.store(out_b + offs_o * 3 + 2, acc2.to(dt), mask=mask_o)
+
+    @triton.jit
+    def _brauer_2_2_fwd_kernel(
+        X_ptr,
+        Tr_ptr,
+        Wid_ptr,
+        Wtr_ptr,
+        Wtp_ptr,
+        Out_ptr,
+        B,
+        C_in,
+        C_out,
+        n: tl.constexpr,
+        n2: tl.constexpr,
+        BLOCK_O: tl.constexpr,
+        BLOCK_P: tl.constexpr,
+        BLOCK_C: tl.constexpr,
+        ALLOW_TF32: tl.constexpr,
+    ):
+        """Fused O(n) 2->2: y = W_id x + W_tr x^T + (W_tp tr(x)) I (general n)."""
+        pid_b = tl.program_id(0)
+        pid_o = tl.program_id(1)
+        pid_p = tl.program_id(2)
+
+        offs_o = pid_o * BLOCK_O + tl.arange(0, BLOCK_O)
+        offs_p = pid_p * BLOCK_P + tl.arange(0, BLOCK_P)
+        mask_o = offs_o < C_out
+        mask_p = offs_p < n2
+
+        i = offs_p // n
+        j = offs_p - i * n
+        p_t = j * n + i
+        is_diag = (i == j) & mask_p
+
+        acc = tl.zeros((BLOCK_O, BLOCK_P), dtype=tl.float32)
+        acc_tp = tl.zeros((BLOCK_O,), dtype=tl.float32)
+
+        x_b = X_ptr + pid_b * (C_in * n2)
+        tr_b = Tr_ptr + pid_b * C_in
+
+        for c0 in range(0, C_in, BLOCK_C):
+            offs_c = c0 + tl.arange(0, BLOCK_C)
+            mask_c = offs_c < C_in
+            mask_oc = mask_o[:, None] & mask_c[None, :]
+
+            w_id = tl.load(Wid_ptr + offs_o[:, None] * C_in + offs_c[None, :], mask=mask_oc, other=0.0)
+            w_tr = tl.load(Wtr_ptr + offs_o[:, None] * C_in + offs_c[None, :], mask=mask_oc, other=0.0)
+            w_tp = tl.load(Wtp_ptr + offs_o[:, None] * C_in + offs_c[None, :], mask=mask_oc, other=0.0).to(tl.float32)
+
+            x_tile = tl.load(x_b + offs_c[:, None] * n2 + offs_p[None, :], mask=mask_c[:, None] & mask_p[None, :], other=0.0)
+            xt_tile = tl.load(x_b + offs_c[:, None] * n2 + p_t[None, :], mask=mask_c[:, None] & mask_p[None, :], other=0.0)
+            tr_vec = tl.load(tr_b + offs_c, mask=mask_c, other=0.0).to(tl.float32)
+
+            acc = tl.dot(w_id, x_tile, acc=acc, allow_tf32=ALLOW_TF32)
+            acc = tl.dot(w_tr, xt_tile, acc=acc, allow_tf32=ALLOW_TF32)
+            acc_tp += tl.sum(w_tp * tr_vec[None, :], axis=1)
+
+        acc += tl.where(is_diag[None, :], acc_tp[:, None], 0.0)
+        out_b = Out_ptr + pid_b * (C_out * n2)
+        tl.store(
+            out_b + offs_o[:, None] * n2 + offs_p[None, :],
+            acc.to(Out_ptr.dtype.element_ty),
+            mask=mask_o[:, None] & mask_p[None, :],
+        )
+
+    @torch.library.custom_op("planar_eq::triton_cross_2_1", mutates_args=())
+    def _op_cross_2_1(
+        x: torch.Tensor,
+        w: torch.Tensor,
+        allow_tf32: bool = False,
+    ) -> torch.Tensor:
+        B, C_in = x.shape[0], x.shape[1]
+        C_out = w.shape[0]
+        xc = x.contiguous()
+        wc = w.contiguous()
+        out = torch.empty((B, C_out, 3), device=xc.device, dtype=xc.dtype)
+        block_o = 32
+        block_c = 32
+        grid = (B, triton.cdiv(C_out, block_o))
+        _cross_2_1_fwd_kernel[grid](xc, wc, out, B, C_in, C_out, allow_tf32, block_o, block_c)
+        return out
+
+    @_op_cross_2_1.register_fake
+    def _fake_cross_2_1(
+        x: torch.Tensor,
+        w: torch.Tensor,
+        allow_tf32: bool = False,
+    ) -> torch.Tensor:
+        return torch.empty((x.shape[0], w.shape[0], 3), device=x.device, dtype=x.dtype)
+
+    def _cross_2_1_setup(ctx, inputs, output):
+        x, w, allow_tf32 = inputs
+        ctx.save_for_backward(x, w)
+        ctx.allow_tf32 = allow_tf32
+
+    def _cross_2_1_bwd(ctx, grad_out: torch.Tensor):
+        x, w = ctx.saved_tensors
+        dx = dw = None
+        if ctx.needs_input_grad[0]:
+            # g = W^T @ grad_out -> (B, C_in, 3), then skew-symmetrize to (B, C_in, 3, 3)
+            g = torch.matmul(w.t(), grad_out)
+            g0, g1, g2 = g[..., 0], g[..., 1], g[..., 2]
+            z = torch.zeros_like(g0)
+            row0 = torch.stack([z, g2, -g1], dim=-1)
+            row1 = torch.stack([-g2, z, g0], dim=-1)
+            row2 = torch.stack([g1, -g0, z], dim=-1)
+            dx = torch.stack([row0, row1, row2], dim=-2)
+        if ctx.needs_input_grad[1]:
+            xf = x.reshape(x.shape[0], x.shape[1], 9)
+            c0 = xf[..., 5] - xf[..., 7]
+            c1 = xf[..., 6] - xf[..., 2]
+            c2 = xf[..., 1] - xf[..., 3]
+            c = torch.stack([c0, c1, c2], dim=-1)
+            dw = torch.einsum("bok,bck->oc", grad_out.float(), c.float()).to(w.dtype)
+        return dx, dw, None
+
+    _op_cross_2_1.register_autograd(_cross_2_1_bwd, setup_context=_cross_2_1_setup)
+
+    @torch.library.custom_op("planar_eq::triton_brauer_2_2", mutates_args=())
+    def _op_brauer_2_2(
+        x: torch.Tensor,
+        w_id: torch.Tensor,
+        w_tr: torch.Tensor,
+        w_tp: torch.Tensor,
+        allow_tf32: bool = False,
+    ) -> torch.Tensor:
+        B, C_in, n, _ = x.shape
+        C_out = w_id.shape[0]
+        n2 = n * n
+        xc = x.contiguous()
+        tr = xc.diagonal(dim1=-2, dim2=-1).sum(dim=-1).contiguous()
+        out = torch.empty((B, C_out, n, n), device=xc.device, dtype=xc.dtype)
+        block_o, block_p, block_c = 32, 32, 32
+        grid = (B, triton.cdiv(C_out, block_o), triton.cdiv(n2, block_p))
+        _brauer_2_2_fwd_kernel[grid](
+            xc,
+            tr,
+            w_id.contiguous(),
+            w_tr.contiguous(),
+            w_tp.contiguous(),
+            out,
+            B,
+            C_in,
+            C_out,
+            n,
+            n2,
+            block_o,
+            block_p,
+            block_c,
+            allow_tf32,
+        )
+        return out
+
+    @_op_brauer_2_2.register_fake
+    def _fake_brauer_2_2(
+        x: torch.Tensor,
+        w_id: torch.Tensor,
+        w_tr: torch.Tensor,
+        w_tp: torch.Tensor,
+        allow_tf32: bool = False,
+    ) -> torch.Tensor:
+        B, _, n, _ = x.shape
+        return torch.empty((B, w_id.shape[0], n, n), device=x.device, dtype=x.dtype)
+
+    def _brauer_2_2_setup(ctx, inputs, output):
+        x, w_id, w_tr, w_tp, allow_tf32 = inputs
+        ctx.save_for_backward(x, w_id, w_tr, w_tp)
+        ctx.allow_tf32 = allow_tf32
+
+    def _brauer_2_2_bwd(ctx, grad_out: torch.Tensor):
+        x, w_id, w_tr, w_tp = ctx.saved_tensors
+        dx = dw_id = dw_tr = dw_tp = None
+        if ctx.needs_input_grad[0]:
+            # Exact self-adjoint: brauer_2_2^*(g; w_id, w_tr, w_tp) = brauer_2_2(g; w_id^T, w_tr^T, w_tp^T)
+            dx = _op_brauer_2_2(grad_out, w_id.t(), w_tr.t(), w_tp.t(), ctx.allow_tf32)
+        if ctx.needs_input_grad[1]:
+            dw_id = torch.einsum("boij,bcij->oc", grad_out.float(), x.float()).to(w_id.dtype)
+        if ctx.needs_input_grad[2]:
+            dw_tr = torch.einsum("boij,bcji->oc", grad_out.float(), x.float()).to(w_tr.dtype)
+        if ctx.needs_input_grad[3]:
+            tr_g = grad_out.diagonal(dim1=-2, dim2=-1).sum(dim=-1).float()
+            tr_x = x.diagonal(dim1=-2, dim2=-1).sum(dim=-1).float()
+            dw_tp = torch.matmul(tr_g.t(), tr_x).to(w_tp.dtype)
+        return dx, dw_id, dw_tr, dw_tp, None
+
+    _op_brauer_2_2.register_autograd(_brauer_2_2_bwd, setup_context=_brauer_2_2_setup)
+
 
 # ------------------------------------------------------------------
 # Public API
@@ -700,3 +939,27 @@ def triton_cup_accum_44(
     if not HAS_TRITON:
         raise RuntimeError("Triton is not available in this environment.")
     return _op_cup_accum_44(base_out, y_r2, y_r0, r2_tbl, n)
+
+
+def triton_cross_2_1(
+    x: torch.Tensor,
+    w: torch.Tensor,
+    allow_tf32: bool = False,
+) -> torch.Tensor:
+    """Fused Triton ``SO(3) 2->1`` Levi-Civita contraction + linear map (fwd + exact bwd)."""
+    if not HAS_TRITON:
+        raise RuntimeError("Triton is not available in this environment.")
+    return _op_cross_2_1(x, w, allow_tf32)
+
+
+def triton_brauer_2_2(
+    x: torch.Tensor,
+    w_id: torch.Tensor,
+    w_tr: torch.Tensor,
+    w_tp: torch.Tensor,
+    allow_tf32: bool = False,
+) -> torch.Tensor:
+    """Fused Triton ``O(n) 2->2`` Brauer layer for general ``n`` (fwd + exact self-adjoint bwd)."""
+    if not HAS_TRITON:
+        raise RuntimeError("Triton is not available in this environment.")
+    return _op_brauer_2_2(x, w_id, w_tr, w_tp, allow_tf32)
