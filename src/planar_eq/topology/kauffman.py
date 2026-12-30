@@ -547,6 +547,181 @@ def exact_closed_gauss_linking(curve_a: torch.Tensor, curve_b: torch.Tensor) -> 
     return total / (4.0 * math.pi)
 
 
+def _kauffman_bracket_jones_from_crossings(
+    signs: Sequence[int],
+    info: Sequence[dict[str, int]],
+    base_pairs: Sequence[Tuple[int, int]],
+    n_nodes: int,
+    free_loops: int,
+    A: complex,
+) -> complex:
+    """Shared exact Kauffman-bracket state-sum engine for closed knots and multi-component links.
+
+    Matches `right_handed_frame` (`u x v = +d`) and satisfies Reidemeister I, II, and III:
+      - Unknot `0_1`: `1 + 0j`
+      - `k` unlinked components: `(-(A^2 + A^-2))^(k - 1)`
+      - Mirror reflection `K -> K*`: `conj(V(K))` for `|A| = 1`
+    """
+    A_c = complex(A)
+    loop_d = -(A_c * A_c + A_c ** -2)
+    n_cr = len(signs)
+    if n_cr == 0:
+        return loop_d ** max(0, free_loops - 1)
+
+    writhe = sum(signs)
+    parent = list(range(n_nodes))
+
+    def _find(qid: int) -> int:
+        while parent[qid] != qid:
+            parent[qid] = parent[parent[qid]]
+            qid = parent[qid]
+        return qid
+
+    def _union(x0: int, y0: int) -> None:
+        rx, ry = _find(x0), _find(y0)
+        if rx != ry:
+            parent[rx] = ry
+
+    # Build base arc graph once, then copy per state
+    for i in range(n_nodes):
+        parent[i] = i
+    for a, b in base_pairs:
+        _union(a, b)
+    base_parent = parent[:]
+
+    total = 0.0 + 0.0j
+    for mask in range(1 << n_cr):
+        parent[:] = base_parent
+        n_a = 0
+        for cid, sg in enumerate(signs):
+            dc = info[cid]
+            use_a = ((mask >> cid) & 1) == 0
+            if use_a:
+                n_a += 1
+            if (sg < 0) == use_a:
+                pairs = ((dc["o_out"], dc["u_out"]), (dc["o_in"], dc["u_in"]))
+            else:
+                pairs = ((dc["o_out"], dc["u_in"]), (dc["o_in"], dc["u_out"]))
+            for x0, y0 in pairs:
+                _union(x0, y0)
+        n_loops = len({_find(i) for i in range(n_nodes)}) + free_loops
+        total += (A_c ** (n_a - (n_cr - n_a))) * (loop_d ** (n_loops - 1))
+
+    return ((-A_c ** 3) ** (-writhe)) * total
+
+
+def exact_link_jones_state_sum(
+    curves: Sequence[torch.Tensor],
+    direction: torch.Tensor,
+    A: complex,
+    eps: float = 1e-9,
+    max_crossings: int = 12,
+    frame: Optional[Tuple[torch.Tensor, torch.Tensor, torch.Tensor]] = None,
+) -> complex:
+    """Exact Kauffman-bracket state-sum Jones polynomial `V_L(t)` (`t = A^{-4}`) for closed 3D link(s).
+
+    Supports both single closed curves (`len(curves) == 1`) and multi-component links
+    (e.g., Hopf link, Borromean rings, `k` unlinked rings) via the shared
+    `_kauffman_bracket_jones_from_crossings` smoothing engine.
+    Returns `complex(nan, nan)` if the projected crossing count exceeds `max_crossings`.
+    """
+    if len(curves) == 0:
+        raise ValueError("Expected at least one closed curve.")
+    ref_pts = curves[0].detach().to(dtype=torch.float64)
+    if frame is None:
+        u, v, d = right_handed_frame(direction.detach().to(dtype=torch.float64, device=ref_pts.device))
+    else:
+        u = frame[0].detach().to(dtype=torch.float64, device=ref_pts.device)
+        v = frame[1].detach().to(dtype=torch.float64, device=ref_pts.device)
+        d = frame[2].detach().to(dtype=torch.float64, device=ref_pts.device)
+
+    # Flatten directed segments across all closed components
+    segs: List[Tuple[int, int, int, float, float, float, float, float, float]] = []
+    comp_segs: List[List[int]] = [[] for _ in range(len(curves))]
+    for ci, c_raw in enumerate(curves):
+        pts = c_raw.detach().to(dtype=torch.float64, device=ref_pts.device)
+        if pts.ndim != 2 or pts.shape[-1] != 3:
+            raise ValueError(f"Expected closed polygon of shape (N, 3), got {tuple(pts.shape)}.")
+        px = (pts * u).sum(dim=-1).cpu().tolist()
+        py = (pts * v).sum(dim=-1).cpu().tolist()
+        pz = (pts * d).sum(dim=-1).cpu().tolist()
+        n = len(px)
+        for i in range(n):
+            j = (i + 1) % n
+            comp_segs[ci].append(len(segs))
+            segs.append((ci, i, n, px[i], py[i], pz[i], px[j], py[j], pz[j]))
+
+    m = len(segs)
+    signs: List[int] = []
+    events_by_seg: List[List[Tuple[float, int, str]]] = [[] for _ in range(m)]
+    comp_has_cr = [False] * len(curves)
+
+    for i in range(m):
+        ci, si, ni, ax0, ay0, az0, ax1, ay1, az1 = segs[i]
+        amax_x, amin_x = (ax0, ax1) if ax0 > ax1 else (ax1, ax0)
+        amax_y, amin_y = (ay0, ay1) if ay0 > ay1 else (ay1, ay0)
+        for j in range(i + 1, m):
+            cj, sj, nj, bx0, by0, bz0, bx1, by1, bz1 = segs[j]
+            if ci == cj:
+                diff = abs(si - sj)
+                if diff <= 1 or diff == ni - 1:
+                    continue
+            if (bx0 > amax_x and bx1 > amax_x) or (bx0 < amin_x and bx1 < amin_x):
+                continue
+            if (by0 > amax_y and by1 > amax_y) or (by0 < amin_y and by1 < amin_y):
+                continue
+            hit = _segment_intersection_2d(ax0, ay0, ax1, ay1, bx0, by0, bx1, by1, eps=eps)
+            if hit is None:
+                continue
+            t, s, orient = hit
+            za = az0 + t * (az1 - az0)
+            zb = bz0 + s * (bz1 - bz0)
+            if abs(za - zb) < 1e-10:
+                continue
+            cid = len(signs)
+            comp_has_cr[ci] = True
+            comp_has_cr[cj] = True
+            if za > zb:
+                signs.append(1 if orient > 0.0 else -1)
+                events_by_seg[i].append((t, cid, "o"))
+                events_by_seg[j].append((s, cid, "u"))
+            else:
+                signs.append(1 if (-orient) > 0.0 else -1)
+                events_by_seg[j].append((s, cid, "o"))
+                events_by_seg[i].append((t, cid, "u"))
+            if len(signs) > max_crossings:
+                return complex(float("nan"), float("nan"))
+
+    n_cr = len(signs)
+    free_loops = sum(1 for h in comp_has_cr if not h)
+    info: List[dict[str, int]] = [
+        {"o_in": 4 * c, "o_out": 4 * c + 1, "u_in": 4 * c + 2, "u_out": 4 * c + 3}
+        for c in range(n_cr)
+    ]
+    base_pairs: List[Tuple[int, int]] = []
+    for ci, s_list in enumerate(comp_segs):
+        if not comp_has_cr[ci]:
+            continue
+        ev_list: List[Tuple[int, str]] = []
+        for s_idx in s_list:
+            for _, cid, role in sorted(events_by_seg[s_idx]):
+                ev_list.append((cid, role))
+        k = len(ev_list)
+        for p in range(k):
+            c_a, r_a = ev_list[p]
+            c_b, r_b = ev_list[(p + 1) % k]
+            base_pairs.append((info[c_a][f"{r_a}_out"], info[c_b][f"{r_b}_in"]))
+
+    return _kauffman_bracket_jones_from_crossings(
+        signs=signs,
+        info=info,
+        base_pairs=base_pairs,
+        n_nodes=4 * n_cr,
+        free_loops=free_loops,
+        A=A,
+    )
+
+
 def exact_jones_state_sum(
     points: torch.Tensor,
     direction: torch.Tensor,
@@ -561,98 +736,17 @@ def exact_jones_state_sum(
       - Unknot `0_1`: `1 + 0j`
       - Right-handed trefoil `3_1+`: `t + t^3 - t^4` (`t = A^{-4}`)
       - Mirror trefoil `3_1-`: complex conjugate `conj(V(3_1+))` (for `|A| = 1`)
+    Delegates directly to `exact_link_jones_state_sum` so knots and links share one exact smoothing engine.
     Returns `complex(nan, nan)` if the projection exceeds `max_crossings`.
     """
-    pts = points.detach().to(dtype=torch.float64)
-    if frame is None:
-        u, v, d = right_handed_frame(direction.detach().to(dtype=torch.float64, device=pts.device))
-    else:
-        u = frame[0].detach().to(dtype=torch.float64, device=pts.device)
-        v = frame[1].detach().to(dtype=torch.float64, device=pts.device)
-        d = frame[2].detach().to(dtype=torch.float64, device=pts.device)
-    x = (pts * u).sum(dim=-1).cpu().tolist()
-    y = (pts * v).sum(dim=-1).cpu().tolist()
-    z = (pts * d).sum(dim=-1).cpu().tolist()
-    N = len(x)
-
-    raw: List[Tuple[float, float, int]] = []
-    for i in range(N):
-        i1 = (i + 1) % N
-        ax0, ay0, ax1, ay1 = x[i], y[i], x[i1], y[i1]
-        amax_x, amin_x = (ax0, ax1) if ax0 > ax1 else (ax1, ax0)
-        amax_y, amin_y = (ay0, ay1) if ay0 > ay1 else (ay1, ay0)
-        for j in range(i + 2, N):
-            if i == 0 and j == N - 1:
-                continue
-            j1 = (j + 1) % N
-            bx0, by0, bx1, by1 = x[j], y[j], x[j1], y[j1]
-            if (bx0 > amax_x and bx1 > amax_x) or (bx0 < amin_x and bx1 < amin_x):
-                continue
-            if (by0 > amax_y and by1 > amax_y) or (by0 < amin_y and by1 < amin_y):
-                continue
-            hit = _segment_intersection_2d(ax0, ay0, ax1, ay1, bx0, by0, bx1, by1, eps=eps)
-            if hit is None:
-                continue
-            t, s, orient = hit
-            za = z[i] + t * (z[i1] - z[i])
-            zb = z[j] + s * (z[j1] - z[j])
-            if abs(za - zb) < 1e-10:
-                continue
-            if za > zb:
-                raw.append((i + t, j + s, 1 if orient > 0.0 else -1))
-            else:
-                raw.append((j + s, i + t, 1 if (-orient) > 0.0 else -1))
-
-    n_cr = len(raw)
-    if n_cr == 0:
-        return 1.0 + 0.0j
-    if n_cr > max_crossings:
-        return complex(float("nan"), float("nan"))
-
-    visits: List[Tuple[float, int, str]] = []
-    for cid, (po, pu, _) in enumerate(raw):
-        visits.append((po, cid, "o"))
-        visits.append((pu, cid, "u"))
-    visits.sort(key=lambda e: e[0])
-    n_arcs = 2 * n_cr
-    info: List[dict[str, int]] = [{} for _ in range(n_cr)]
-    for a_idx, (_, cid, kind) in enumerate(visits):
-        info[cid][f"{kind}_in"] = (a_idx - 1) % n_arcs
-        info[cid][f"{kind}_out"] = a_idx
-
-    writhe = sum(c[2] for c in raw)
-    A_c = complex(A)
-    loop_d = -(A_c * A_c + A_c ** -2)
-    total = 0.0 + 0.0j
-    parent = list(range(n_arcs))
-
-    def _find(qid: int) -> int:
-        while parent[qid] != qid:
-            parent[qid] = parent[parent[qid]]
-            qid = parent[qid]
-        return qid
-
-    for mask in range(1 << n_cr):
-        for i in range(n_arcs):
-            parent[i] = i
-        n_a = 0
-        for cid, (_, _, sg) in enumerate(raw):
-            dc = info[cid]
-            use_a = ((mask >> cid) & 1) == 0
-            if use_a:
-                n_a += 1
-            if (sg < 0) == use_a:
-                pairs = ((dc["o_out"], dc["u_out"]), (dc["o_in"], dc["u_in"]))
-            else:
-                pairs = ((dc["o_out"], dc["u_in"]), (dc["o_in"], dc["u_out"]))
-            for x0, y0 in pairs:
-                rx, ry = _find(x0), _find(y0)
-                if rx != ry:
-                    parent[rx] = ry
-        n_loops = len({_find(i) for i in range(n_arcs)})
-        total += (A_c ** (n_a - (n_cr - n_a))) * (loop_d ** (n_loops - 1))
-
-    return ((-A_c ** 3) ** (-writhe)) * total
+    return exact_link_jones_state_sum(
+        [points],
+        direction,
+        A,
+        eps=eps,
+        max_crossings=max_crossings,
+        frame=frame,
+    )
 
 
 def kauffman_quantum_trace(

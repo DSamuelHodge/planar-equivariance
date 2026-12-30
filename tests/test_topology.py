@@ -15,6 +15,7 @@ from planar_eq.topology import (
     equatorial_ring_local,
     exact_closed_gauss_linking,
     exact_jones_state_sum,
+    exact_link_jones_state_sum,
     fibonacci_sphere,
     kauffman_quantum_trace,
     mirror_paired_sphere_local,
@@ -261,3 +262,86 @@ def test_exact_jones_state_sum_and_closed_gauss_linking():
     loop_b = torch.stack([1.0 + torch.cos(t), torch.zeros_like(t), torch.sin(t)], dim=-1)
     lk_hopf = exact_closed_gauss_linking(loop_a, loop_b)
     assert abs(abs(lk_hopf) - 1.0) < 1e-12
+
+
+def test_exact_link_jones_borromean_so3_mirror_and_permutation():
+    import itertools
+
+    A = complex(math.cos(0.275), math.sin(0.275))  # exp(0.5j * 0.55)
+    t_q = A ** -4
+    d_loop = -(A * A + A ** -2)
+    v_bor_th = -t_q**3 + 3 * t_q**2 - 2 * t_q + 4 - 2 * t_q**-1 + 3 * t_q**-2 - t_q**-3
+    v_unl3_th = d_loop ** 2
+    v_41_th = t_q**2 - t_q + 1 - t_q**-1 + t_q**-2
+
+    th = torch.linspace(0.0, 2.0 * math.pi, 37, dtype=torch.float64)[:-1]
+    a_r, b_r, gap = 2.0, 1.0, 4.6
+    bor = [
+        torch.stack([a_r * torch.cos(th), b_r * torch.sin(th), torch.zeros_like(th)], dim=-1),
+        torch.stack([torch.zeros_like(th), a_r * torch.cos(th), b_r * torch.sin(th)], dim=-1),
+        torch.stack([b_r * torch.sin(th), torch.zeros_like(th), a_r * torch.cos(th)], dim=-1),
+    ]
+    unl3 = [
+        torch.stack([a_r * torch.cos(th) - gap, b_r * torch.sin(th), torch.zeros_like(th)], dim=-1),
+        torch.stack([torch.zeros_like(th), a_r * torch.cos(th), b_r * torch.sin(th)], dim=-1),
+        torch.stack([b_r * torch.sin(th) + gap, torch.zeros_like(th), a_r * torch.cos(th)], dim=-1),
+    ]
+    # Chiral Hopf link (Lk = +1, non-real Jones polynomial: tests O(3) mirror conjugation!)
+    hopf = [
+        torch.stack([torch.cos(th), torch.sin(th), torch.zeros_like(th)], dim=-1),
+        torch.stack([1.0 + torch.cos(th), torch.zeros_like(th), torch.sin(th)], dim=-1),
+    ]
+    # Figure-eight knot 4_1 (amphichiral, Wr ~ 0)
+    t4 = torch.linspace(0.0, 2.0 * math.pi, 65, dtype=torch.float64)[:-1]
+    k41 = torch.stack(
+        [(2.0 + torch.cos(2.0 * t4)) * torch.cos(3.0 * t4),
+         (2.0 + torch.cos(2.0 * t4)) * torch.sin(3.0 * t4),
+         torch.sin(4.0 * t4)],
+        dim=-1,
+    )
+
+    view1 = torch.tensor([0.3, 0.4, 0.86], dtype=torch.float64)
+    view2 = torch.tensor([0.6, -0.5, 0.62], dtype=torch.float64)
+
+    # 1. Exact theory values & pairwise zero linking on Borromean
+    vb = exact_link_jones_state_sum(bor, view1, A, max_crossings=12)
+    vu = exact_link_jones_state_sum(unl3, view1, A, max_crossings=12)
+    v41 = exact_jones_state_sum(k41, view1, A, max_crossings=12)
+    assert abs(vb - v_bor_th) < 1e-12
+    assert abs(vu - v_unl3_th) < 1e-12
+    assert abs(v41 - v_41_th) < 1e-12
+    assert abs(vb - vu) > 2.0
+    for i, j in ((0, 1), (0, 2), (1, 2)):
+        assert abs(exact_closed_gauss_linking(bor[i], bor[j])) < 1e-12
+        assert abs(exact_closed_gauss_linking(unl3[i], unl3[j])) < 1e-12
+
+    # 2. SO(3) invariance (random rotation preserves V to ~1e-12)
+    rng = torch.Generator().manual_seed(19)
+    u_m, _, vh_m = torch.linalg.svd(torch.randn(3, 3, generator=rng, dtype=torch.float64))
+    rot = u_m @ vh_m
+    if torch.linalg.det(rot) < 0:
+        u_m[:, -1] *= -1.0
+        rot = u_m @ vh_m
+    bor_rot = [c @ rot.T for c in bor]
+    vb_rot = exact_link_jones_state_sum(bor_rot, view2, A, max_crossings=12)
+    assert abs(vb_rot - vb) < 1e-12
+    hopf_rot = [c @ rot.T for c in hopf]
+    vh = exact_link_jones_state_sum(hopf, view1, A, max_crossings=12)
+    vh_rot = exact_link_jones_state_sum(hopf_rot, view2, A, max_crossings=12)
+    assert abs(vh_rot - vh) < 1e-12
+
+    # 3. O(3) mirror conjugation on chiral Hopf link & trefoil (V(mirror) == conj(V))
+    mir = torch.diag(torch.tensor([1.0, -1.0, 1.0], dtype=torch.float64))
+    vh_mir = exact_link_jones_state_sum([c @ mir.T for c in hopf], view1, A, max_crossings=12)
+    assert abs(vh.imag) > 0.1  # genuinely chiral!
+    assert abs(vh_mir - vh.conjugate()) < 1e-12
+    tr_pos = _trefoil(n=48, handedness=+1)
+    vtr_p = exact_link_jones_state_sum([tr_pos], view1, A, max_crossings=12)
+    vtr_m = exact_link_jones_state_sum([tr_pos @ mir.T], view1, A, max_crossings=12)
+    assert abs(vtr_p.imag) > 0.1
+    assert abs(vtr_m - vtr_p.conjugate()) < 1e-12
+
+    # 4. Component-permutation invariance across all 3! = 6 orderings of Borromean rings
+    for perm in itertools.permutations(range(3)):
+        vb_perm = exact_link_jones_state_sum([bor[i] for i in perm], view1, A, max_crossings=12)
+        assert abs(vb_perm - vb) < 1e-12
