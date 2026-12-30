@@ -333,3 +333,143 @@ def test_packed_linear_custom_op_gradcheck():
 def _call_with_weight(layer: PackedSymmetricPlanarLinear, x: torch.Tensor, w: torch.Tensor) -> torch.Tensor:
     from planar_eq.core.packed import _packed_sym_linear_op
     return _packed_sym_linear_op(x, w, layer._ops_T)
+
+
+# ---------------------------------------------------------------------------
+# 5. S_n Rank-Batched Double-CSE (sn_plan.py): exact coverage, parity, gradcheck
+# ---------------------------------------------------------------------------
+
+
+def _apply_perm_tensor(x: torch.Tensor, perm: torch.Tensor, order: int) -> torch.Tensor:
+    """Apply node permutation `perm` simultaneously to all trailing `order` spatial axes."""
+    h = x
+    for ax in range(2, 2 + order):
+        h = h.index_select(ax, perm)
+    return h
+
+
+@pytest.mark.parametrize(
+    "k,l,n,prune,expected_by_rank",
+    [
+        (2, 2, 5, False, {0: 4, 1: 9, 2: 2}),
+        (3, 3, 6, False, {0: 25, 1: 100, 2: 72, 3: 6}),
+        (3, 2, 5, False, None),
+        (2, 3, 5, False, None),
+        (3, 1, 5, False, None),
+        (3, 0, 5, False, None),
+        (3, 3, 4, True, None),  # finite-n syzygy pruning (n=4 < k+l=6)
+    ],
+)
+def test_sn_rank_batched_exact_coverage(k, l, n, prune, expected_by_rank):
+    """Verify every S_n set-partition diagram contributes exactly once to its rank group."""
+    from planar_eq.core.sn_plan import audit_sn_plan_coverage
+
+    torch.manual_seed(91)
+    layer = MatrixFreePlanarLinear(
+        k, l, 4, 3, dim_n=n, group="S_n", prune_syzygies=prune, use_bottleneck_cse=True
+    )
+    assert len(layer._sn_plans) > 0
+    audit = audit_sn_plan_coverage(layer, layer._sn_plans, layer.num_basis)
+    assert audit["exact_once"] is True, f"Coverage audit failed: {audit}"
+    assert audit["total_assigned"] == layer.num_basis
+    assert audit["missing"] == []
+    assert audit["duplicates"] == []
+    if expected_by_rank is not None:
+        assert audit["by_rank"] == expected_by_rank
+
+
+@pytest.mark.parametrize(
+    "k,l,n,prune,bias",
+    [
+        (2, 2, 5, False, True),
+        (3, 3, 5, False, True),
+        (3, 2, 4, False, False),
+        (2, 3, 4, False, False),
+        (3, 1, 5, False, True),
+        (3, 0, 5, False, True),
+        (3, 3, 4, True, True),
+    ],
+)
+def test_sn_rank_batched_fwd_bwd_parity(k, l, n, prune, bias):
+    """Verify exact forward, grad_x, and grad_W parity against naive reference oracle."""
+    torch.manual_seed(92)
+    ref = MatrixFreePlanarLinear(
+        k, l, 3, 4, dim_n=n, group="S_n", prune_syzygies=prune, bias=bias, use_bottleneck_cse=False
+    ).double()
+    opt = MatrixFreePlanarLinear(
+        k, l, 3, 4, dim_n=n, group="S_n", prune_syzygies=prune, bias=bias, use_bottleneck_cse=True
+    ).double()
+    assert len(ref._sn_plans) == 0 and len(opt._sn_plans) > 0
+    assert ref.basis == opt.basis
+    with torch.no_grad():
+        opt.weight.copy_(ref.weight)
+        if bias:
+            opt.bias.copy_(ref.bias)
+
+    x_base = torch.randn(2, 3, *([n] * k), dtype=torch.float64)
+    g_out = torch.randn(2, 4, *([n] * l), dtype=torch.float64)
+
+    x_ref = x_base.clone().requires_grad_(True)
+    x_opt = x_base.clone().requires_grad_(True)
+    y_ref = ref(x_ref)
+    y_opt = opt(x_opt)
+    (y_ref * g_out).sum().backward()
+    (y_opt * g_out).sum().backward()
+
+    assert (y_opt - y_ref).abs().max().item() < 1e-11
+    assert (x_opt.grad - x_ref.grad).abs().max().item() < 1e-11
+    assert (opt.weight.grad - ref.weight.grad).abs().max().item() < 1e-11
+    if bias:
+        assert (opt.bias.grad - ref.bias.grad).abs().max().item() < 1e-11
+
+
+@pytest.mark.parametrize(
+    "k,l,n,prune",
+    [
+        (3, 3, 6, False),
+        (3, 3, 4, True),
+        (3, 2, 5, False),
+        (3, 1, 5, False),
+        (3, 0, 5, False),
+    ],
+)
+def test_sn_rank_batched_equivariance(k, l, n, prune):
+    """Verify exact S_n permutation equivariance across random permutations and finite-n."""
+    torch.manual_seed(93)
+    layer = MatrixFreePlanarLinear(
+        k, l, 4, 3, dim_n=n, group="S_n", prune_syzygies=prune, bias=True, use_bottleneck_cse=True
+    ).double()
+    x = torch.randn(2, 4, *([n] * k), dtype=torch.float64)
+    y = layer(x)
+
+    for _ in range(5):
+        perm = torch.randperm(n)
+        x_p = _apply_perm_tensor(x, perm, k)
+        y_p_expected = _apply_perm_tensor(y, perm, l)
+        y_p_actual = layer(x_p)
+        assert (y_p_actual - y_p_expected).abs().max().item() < 1e-11
+
+
+def test_sn_rank_batched_gradcheck():
+    """Verify exact analytical gradients via torch.autograd.gradcheck in float64."""
+    torch.manual_seed(94)
+    for k, l, n in [(2, 2, 3), (3, 3, 3)]:
+        layer = MatrixFreePlanarLinear(
+            k, l, 2, 2, dim_n=n, group="S_n", use_bottleneck_cse=True
+        ).double()
+        x = torch.randn(1, 2, *([n] * k), dtype=torch.float64, requires_grad=True)
+        assert torch.autograd.gradcheck(layer, (x,), fast_mode=True)
+
+
+def test_sn_rank_batched_compile_fullgraph():
+    """Verify S_n 3->3 rank-batched path compiles cleanly with torch.compile(fullgraph=True)."""
+    torch.manual_seed(95)
+    layer = MatrixFreePlanarLinear(3, 3, 4, 4, dim_n=5, group="S_n", bias=True)
+    x = torch.randn(2, 4, 5, 5, 5, requires_grad=True)
+    y_eager = layer(x).detach()
+    compiled = torch.compile(layer, fullgraph=True, backend="eager")
+    y_comp = compiled(x)
+    y_comp.sum().backward()
+    assert (y_comp.detach() - y_eager).abs().max().item() < 1e-5
+    assert x.grad is not None and torch.isfinite(x.grad).all()
+

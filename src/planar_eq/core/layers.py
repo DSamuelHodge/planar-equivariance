@@ -23,6 +23,7 @@ from planar_eq.core.cuda_kernels import (
     cuda_trace4_n3,
 )
 from planar_eq.core.ops import apply_factorization, symplectic_form
+from planar_eq.core.sn_plan import build_sn_rank_batched_plan, forward_sn_rank_batched
 from planar_eq.core.triton_kernels import (
     can_use_triton_fpg,
     triton_brauer_2_2,
@@ -107,9 +108,17 @@ class MatrixFreePlanarLinear(nn.Module):
             )
         self.basis = tuple(basis)
         self._fast_plan = self._build_fast_single_plan(self.basis)
-        self._rank_plans, self._fallback_indices = (
-            ([], []) if self._fast_plan is not None else self._build_rank_batched_plan(self.basis)
-        )
+        use_sn_cse = (len(self.basis) >= 3) if self.use_bottleneck_cse == "auto" else bool(self.use_bottleneck_cse)
+        if self.group == "sn" and use_sn_cse and len(self.basis) > 0:
+            self._sn_plans = build_sn_rank_batched_plan(
+                self, self.basis, in_order=in_order, out_order=out_order, dim_n=dim_n
+            )
+            self._rank_plans, self._fallback_indices = [], []
+        else:
+            self._sn_plans = []
+            self._rank_plans, self._fallback_indices = (
+                ([], []) if self._fast_plan is not None else self._build_rank_batched_plan(self.basis)
+            )
         self._fused_44_plan = self._build_fused_44_plan()
         self._fused_42_plan = self._build_fused_42_plan()
         self._fused_24_plan = self._build_fused_24_plan()
@@ -976,6 +985,18 @@ class MatrixFreePlanarLinear(nn.Module):
             out = self._forward_fused_42_accel(x)
         elif self._fused_24_plan is not None and can_use_triton_fpg(x):
             out = self._forward_fused_24_accel(x)
+        elif self._sn_plans:
+            out = forward_sn_rank_batched(
+                self,
+                self._sn_plans,
+                x,
+                self.weight,
+                in_order=self.in_order,
+                out_order=self.out_order,
+                in_channels=self.in_channels,
+                out_channels=self.out_channels,
+                dim_n=self.dim_n,
+            )
         elif self._rank_plans:
             out = self._forward_rank_batched(x)
         else:
