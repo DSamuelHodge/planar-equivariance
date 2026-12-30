@@ -1,0 +1,80 @@
+{
+  "backbone": "microsoft/protein-frame-flow weights/pdb_amortization/published.ckpt (16,779,268 frozen params, eval mode)",
+  "adapter": "TopoConditionedFrameFlow (flow_guidance.TopoAdaLNConditioner + 6 zero-init Linear(256,256) node_embed residuals, 595,220 trainable params, 3.5% of backbone)",
+  "step0_diff_max": 0.0,
+  "backend": {"cpp": true, "cuda": true, "gpu": "NVIDIA L4"},
+  "hyperparams": {
+    "K": 12,
+    "T": 22,
+    "num_seeds": 24,
+    "cfg_scale": 2.0,
+    "cfg_drop_prob": 0.2,
+    "sde_noise_ang": 0.9,
+    "rot_sde_noise": 0.12,
+    "beta": 4.0,
+    "steer_t_range": [0.35, 0.94],
+    "steer_every": 2,
+    "ess_frac": 0.55,
+    "clash_free_select": true
+  },
+  "scaffolds": {
+    "2IT7_mir50": {
+      "fixed_idx": [1, 8, 14, 18, 20, 26],
+      "train_n": 88,
+      "proto_sep": {"broken_disulfide": 0.2805, "mirror_threaded": 2.2623, "self_piercing_clash": 3.5053, "unthreaded": 3.4478},
+      "train_loss": {"step100": 0.3943, "step200": 0.3398, "step300": 0.2924},
+      "arms": {
+        "true_base_k1":       {"valid": 5,  "valid_rate": 0.2083, "ca_ca": 3.75, "div": 4.58, "rmsd": 3.21, "wall_ms": 902,  "rs": 0.0, "ess": 1.0,  "cats": {"mirror_threaded": 4, "self_piercing_clash": 15, "valid_ick": 5}},
+        "true_bok_steric":    {"valid": 13, "valid_rate": 0.5417, "ca_ca": 3.78, "div": 4.69, "rmsd": 3.42, "wall_ms": 954,  "rs": 0.0, "ess": 12.0, "cats": {"mirror_threaded": 11, "valid_ick": 13}},
+        "true_bok_abelian":   {"valid": 20, "valid_rate": 0.8333, "ca_ca": 3.73, "div": 4.08, "rmsd": 3.32, "wall_ms": 964,  "rs": 0.0, "ess": 12.0, "cats": {"valid_ick": 20, "mirror_threaded": 4}},
+        "true_base_bok_uq":   {"valid": 23, "valid_rate": 0.9583, "ca_ca": 3.74, "div": 3.46, "rmsd": 3.30, "wall_ms": 954,  "rs": 0.0, "ess": 12.0, "cats": {"valid_ick": 23, "mirror_threaded": 1}},
+        "true_base_smc_uq":   {"valid": 19, "valid_rate": 0.7917, "ca_ca": 3.75, "div": 3.74, "rmsd": 3.07, "wall_ms": 1004, "rs": 2.0, "ess": 7.8,  "cats": {"valid_ick": 19, "mirror_threaded": 2, "self_piercing_clash": 2, "unthreaded": 1}},
+        "mech1_null_k1":      {"valid": 5,  "valid_rate": 0.2083, "ca_ca": 3.69, "div": 4.30, "rmsd": 2.28, "wall_ms": 905,  "rs": 0.0, "ess": 1.0,  "cats": {"mirror_threaded": 7, "self_piercing_clash": 12, "valid_ick": 5}},
+        "mech1_cfg_k1_s1":    {"valid": 5,  "valid_rate": 0.2083, "ca_ca": 3.68, "div": 4.22, "rmsd": 2.21, "wall_ms": 908,  "rs": 0.0, "ess": 1.0,  "cats": {"self_piercing_clash": 12, "mirror_threaded": 7, "valid_ick": 5}},
+        "mech1_cfg_k1_s2":    {"valid": 7,  "valid_rate": 0.2917, "ca_ca": 3.68, "div": 4.15, "rmsd": 2.08, "wall_ms": 968,  "rs": 0.0, "ess": 1.0,  "cats": {"self_piercing_clash": 8, "mirror_threaded": 9, "valid_ick": 7}},
+        "mech1+2_cfg_bok_uq": {"valid": 24, "valid_rate": 1.0,    "ca_ca": 3.69, "div": 2.21, "rmsd": 2.05, "wall_ms": 1154, "rs": 0.0, "ess": 12.0, "cats": {"valid_ick": 24}},
+        "mech1+2_cfg_smc_uq": {"valid": 24, "valid_rate": 1.0,    "ca_ca": 3.72, "div": 2.27, "rmsd": 2.08, "wall_ms": 1209, "rs": 1.5, "ess": 8.5,  "cats": {"valid_ick": 24}}
+      }
+    },
+    "2IT7_mir0": {
+      "arms": {
+        "true_base_k1_m0":  {"valid": 12, "valid_rate": 0.5,    "ca_ca": 3.76, "div": 3.47, "rmsd": 3.46, "wall_ms": 907,  "rs": 0.0, "ess": 1.0,  "cats": {"self_piercing_clash": 12, "valid_ick": 12}},
+        "mech1_null_k1_m0": {"valid": 14, "valid_rate": 0.5833, "ca_ca": 3.77, "div": 2.68, "rmsd": 2.18, "wall_ms": 904,  "rs": 0.0, "ess": 1.0,  "cats": {"valid_ick": 14, "self_piercing_clash": 10}},
+        "mech1_cfg_k1_m0":  {"valid": 18, "valid_rate": 0.75,   "ca_ca": 3.76, "div": 2.42, "rmsd": 2.11, "wall_ms": 962,  "rs": 0.0, "ess": 1.0,  "cats": {"valid_ick": 18, "self_piercing_clash": 6}},
+        "mech1+2_bok_m0":   {"valid": 24, "valid_rate": 1.0,    "ca_ca": 3.72, "div": 2.25, "rmsd": 2.13, "wall_ms": 1166, "rs": 0.0, "ess": 12.0, "cats": {"valid_ick": 24}}
+      }
+    },
+    "1NB1_mir50": {
+      "fixed_idx": [0, 4, 9, 14, 16, 21, 28],
+      "train_n": 96,
+      "proto_sep": {"broken_cyclic_bond": 0.4504, "broken_disulfide": 0.4658, "mirror_threaded": 2.7083, "self_piercing_clash": 2.8779, "unthreaded": 3.5322},
+      "train_loss": {"step100": 0.3667, "step200": 0.3186, "step300": 0.2877},
+      "arms": {
+        "true_base_k1":       {"valid": 5,  "valid_rate": 0.2083, "ca_ca": 3.67, "div": 4.55, "rmsd": 3.24, "wall_ms": 912,  "rs": 0.0, "ess": 1.0,  "cats": {"mirror_threaded": 5, "self_piercing_clash": 14, "valid_ick": 5}},
+        "true_base_bok_uq":   {"valid": 20, "valid_rate": 0.8333, "ca_ca": 3.71, "div": 4.22, "rmsd": 3.27, "wall_ms": 963,  "rs": 0.0, "ess": 12.0, "cats": {"valid_ick": 20, "self_piercing_clash": 1, "mirror_threaded": 3}},
+        "mech1_cfg_k1_s2":    {"valid": 7,  "valid_rate": 0.2917, "ca_ca": 3.58, "div": 4.02, "rmsd": 1.84, "wall_ms": 957,  "rs": 0.0, "ess": 1.0,  "cats": {"mirror_threaded": 16, "self_piercing_clash": 1, "valid_ick": 7}},
+        "mech1+2_cfg_bok_uq": {"valid": 24, "valid_rate": 1.0,    "ca_ca": 3.64, "div": 2.11, "rmsd": 1.82, "wall_ms": 1185, "rs": 0.0, "ess": 12.0, "cats": {"valid_ick": 24}},
+        "mech1+2_cfg_smc_uq": {"valid": 24, "valid_rate": 1.0,    "ca_ca": 3.62, "div": 2.15, "rmsd": 1.89, "wall_ms": 1230, "rs": 1.9, "ess": 8.1,  "cats": {"valid_ick": 24}}
+      }
+    },
+    "2LTI_mir50": {
+      "fixed_idx": [0, 1, 2, 3, 4, 5, 6, 7, 8, 21, 22],
+      "train_n": 64,
+      "proto_sep": {"mirror_threaded": 3.5995, "self_piercing_clash": 0.4826, "unthreaded": 3.7935},
+      "train_loss_300": {"step100": 0.5521, "step200": 0.4725, "step300": 0.3311},
+      "train_loss_600": {"step400": 0.4915, "step500": 0.3172, "step600": 0.3457},
+      "arms_300": {
+        "true_base_k1":       {"valid": 0, "valid_rate": 0.0,    "ca_ca": 3.82, "div": 5.85, "rmsd": 6.59, "wall_ms": 904,  "rs": 0.0, "ess": 1.0,  "cats": {"self_piercing_clash": 7, "unthreaded": 17}},
+        "true_base_bok_uq":   {"valid": 0, "valid_rate": 0.0,    "ca_ca": 3.82, "div": 5.62, "rmsd": 6.40, "wall_ms": 931,  "rs": 0.0, "ess": 12.0, "cats": {"unthreaded": 24}},
+        "mech1_cfg_k1_s2":    {"valid": 1, "valid_rate": 0.0417, "ca_ca": 4.01, "div": 5.01, "rmsd": 2.58, "wall_ms": 957,  "rs": 0.0, "ess": 1.0,  "cats": {"self_piercing_clash": 23, "valid_threaded": 1}},
+        "mech1+2_cfg_bok_uq": {"valid": 9, "valid_rate": 0.375,  "ca_ca": 4.02, "div": 4.85, "rmsd": 2.93, "wall_ms": 1037, "rs": 0.0, "ess": 12.0, "cats": {"unthreaded": 1, "mirror_threaded": 3, "valid_threaded": 9, "self_piercing_clash": 10, "double_pierced": 1}},
+        "mech1+2_cfg_smc_uq": {"valid": 8, "valid_rate": 0.3333, "ca_ca": 4.03, "div": 4.35, "rmsd": 2.99, "wall_ms": 1098, "rs": 5.0, "ess": 4.6,  "cats": {"valid_threaded": 8, "self_piercing_clash": 16}}
+      },
+      "arms_600": {
+        "mech1_cfg_k1_s2_600":    {"valid": 1,  "valid_rate": 0.0417, "ca_ca": 3.95, "div": 4.89, "rmsd": 2.50, "wall_ms": 966,  "rs": 0.0, "ess": 1.0,  "cats": {"self_piercing_clash": 23, "valid_threaded": 1}},
+        "mech1+2_cfg_bok_uq_600": {"valid": 10, "valid_rate": 0.4167, "ca_ca": 3.95, "div": 4.92, "rmsd": 2.76, "wall_ms": 1042, "rs": 0.0, "ess": 12.0, "cats": {"mirror_threaded": 3, "self_piercing_clash": 8, "valid_threaded": 10, "double_pierced": 1, "unthreaded": 2}},
+        "mech1+2_cfg_smc_uq_600": {"valid": 10, "valid_rate": 0.4167, "ca_ca": 3.98, "div": 4.16, "rmsd": 2.85, "wall_ms": 1090, "rs": 4.1, "ess": 6.1,  "cats": {"valid_threaded": 10, "mirror_threaded": 1, "double_pierced": 1, "self_piercing_clash": 12}}
+      }
+    }
+  }
+}
