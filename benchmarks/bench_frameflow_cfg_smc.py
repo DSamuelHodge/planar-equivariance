@@ -327,7 +327,7 @@ def train_frameflow_cfg_adapter(
 
         r0 = so3_exp(torch.randn(batch_size, N, 3, device=dev) * math.pi)
         dR = so3_log(r0.transpose(-1, -2) @ r1)
-        rt = torch.where(dm33 > 0.5, r0 @ so3_exp(tv33 * dR), r1)
+        rt = torch.where(dm33 > 0.5, r0 @ so3_exp(tv3 * dR), r1)
 
         feats = {
             "res_mask": torch.ones(batch_size, N, device=dev),
